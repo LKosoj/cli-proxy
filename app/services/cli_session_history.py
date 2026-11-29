@@ -14,12 +14,14 @@ import logging
 import os
 import pwd
 import re
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from modes.sdk.runtime.json_normalizer import loads_safe
 
+from app.services.session_transfer import agy
 from app.services.session_transfer._user_paths import home_for_user
 from app.services.session_transfer.reader_claude import CLAUDE_RUN_USER
 from app.services.session_transfer.reader_claude import _project_key as _claude_project_key
@@ -149,12 +151,20 @@ def _clean_preview(text: str) -> str:
     return line
 
 
-def _iter_jsonl(path: Path, *, max_lines: int = _PREVIEW_SCAN_LINES) -> Iterator[dict]:
+def _clean_title(value: object) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _iter_jsonl(
+    path: Path, *, max_lines: int | None = _PREVIEW_SCAN_LINES, contains: str = "",
+) -> Iterator[dict]:
     try:
         with path.open("r", encoding="utf-8", errors="ignore") as handle:
             for index, raw in enumerate(handle):
-                if index >= max_lines:
+                if max_lines is not None and index >= max_lines:
                     return
+                if contains and contains not in raw:
+                    continue
                 line = raw.strip()
                 if not line:
                     continue
@@ -209,6 +219,14 @@ def _newest(
 
 
 def _claude_preview(path: Path) -> str:
+    custom_title = ai_title = ""
+    for data in _iter_jsonl(path, max_lines=None, contains='-title"'):
+        if data.get("type") == "custom-title":
+            custom_title = _clean_title(data.get("customTitle"))
+        elif data.get("type") == "ai-title":
+            ai_title = _clean_title(data.get("aiTitle"))
+    if custom_title or ai_title:
+        return custom_title or ai_title
     for data in _iter_jsonl(path):
         if str(data.get("type") or "") != "user" or data.get("isSidechain"):
             continue
@@ -234,6 +252,13 @@ def _list_claude(workdir: str, limit: int) -> List[CliSessionCandidate]:
 
 
 def _qwen_preview(path: Path) -> str:
+    title = ""
+    for data in _iter_jsonl(path, max_lines=None, contains="custom_title"):
+        if data.get("type") == "system" and data.get("subtype") == "custom_title":
+            payload = data.get("systemPayload")
+            title = _clean_title(payload.get("customTitle")) if isinstance(payload, dict) else ""
+    if title:
+        return title
     for data in _iter_jsonl(path):
         if str(data.get("type") or "") != "user":
             continue
@@ -260,15 +285,32 @@ def _list_qwen(workdir: str, limit: int) -> List[CliSessionCandidate]:
     return _newest(entries, cli="qwen", limit=limit, preview=_qwen_preview)
 
 
-def _gemini_preview(path: Path) -> str:
-    payload = _load_json(path) or {}
-    messages = payload.get("messages")
-    for message in messages if isinstance(messages, list) else []:
-        if not isinstance(message, dict) or str(message.get("type") or "") != "user":
+def _gemini_preview(path: Path, payload: dict) -> str | None:
+    title = _clean_title(payload.get("summary"))
+    if path.suffix == ".jsonl":
+        for data in _iter_jsonl(path, max_lines=None, contains='"summary"'):
+            update = data.get("$set")
+            if isinstance(update, dict) and "summary" in update:
+                title = _clean_title(update["summary"])
+        messages = _iter_jsonl(path)
+    else:
+        stored_messages = payload.get("messages")
+        messages = stored_messages if isinstance(stored_messages, list) else []
+    if title:
+        return title
+    has_user_message = False
+    for message in messages:
+        if not isinstance(message, dict) or message.get("type") != "user":
             continue
-        text = _clean_preview(str(message.get("content") or ""))
+        has_user_message = True
+        content = message.get("content")
+        if isinstance(content, list):
+            content = " ".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+        text = _clean_preview(str(content or ""))
         if text:
             return text
+    if path.suffix == ".jsonl" and not has_user_message:
+        return None
     return ""
 
 
@@ -293,19 +335,23 @@ def _list_gemini(workdir: str, limit: int) -> List[CliSessionCandidate]:
             chats_dir = child / "chats"
             if not chats_dir.is_dir():
                 continue
-            for path in chats_dir.glob("session-*.json"):
-                files.append((_mtime(path), path))
+            for pattern in ("session-*.json", "session-*.jsonl"):
+                for path in chats_dir.glob(pattern):
+                    files.append((_mtime(path), path))
 
     # Directory names are ambiguous (project basename may repeat), so the
     # projectHash inside each payload is the authoritative filter.
     out: List[CliSessionCandidate] = []
     seen: set[str] = set()
     for mtime, path in sorted(files, key=lambda item: item[0], reverse=True):
-        payload = _load_json(path)
+        payload = next(_iter_jsonl(path, max_lines=1), None) if path.suffix == ".jsonl" else _load_json(path)
         if not payload or str(payload.get("projectHash") or "").strip() != project_hash:
             continue
         session_id = str(payload.get("sessionId") or "").strip() or path.stem[len("session-"):]
         if not session_id or session_id in seen:
+            continue
+        preview = _gemini_preview(path, payload)
+        if preview is None:
             continue
         seen.add(session_id)
         out.append(
@@ -313,7 +359,7 @@ def _list_gemini(workdir: str, limit: int) -> List[CliSessionCandidate]:
                 cli="gemini",
                 session_id=session_id,
                 mtime=mtime,
-                preview=_gemini_preview(path),
+                preview=preview,
             )
         )
         if len(out) >= limit:
@@ -323,9 +369,7 @@ def _list_gemini(workdir: str, limit: int) -> List[CliSessionCandidate]:
 
 def _grok_preview(path: Path) -> str:
     summary = _load_json(path / "summary.json") or {}
-    text = _clean_preview(
-        str(summary.get("generated_title") or summary.get("session_summary") or "")
-    )
+    text = _clean_title(summary.get("generated_title")) or _clean_title(summary.get("session_summary"))
     if text:
         return text
     for data in _iter_jsonl(path / "chat_history.jsonl"):
@@ -359,7 +403,7 @@ def _list_grok(workdir: str, limit: int) -> List[CliSessionCandidate]:
 
 def _kimi_preview(path: Path) -> str:
     state = _load_json(path / "state.json") or {}
-    text = _clean_preview(str(state.get("title") or state.get("lastPrompt") or ""))
+    text = _clean_title(state.get("title")) or _clean_preview(str(state.get("lastPrompt") or ""))
     if text:
         return text
     for data in _iter_jsonl(path / "agents" / "main" / "wire.jsonl"):
@@ -449,6 +493,11 @@ def _list_codex(workdir: str, limit: int) -> List[CliSessionCandidate]:
         base = home / ".codex" / "sessions"
         if not base.is_dir():
             continue
+        titles = {
+            entry["id"]: _clean_title(entry.get("thread_name"))
+            for entry in _iter_jsonl(base.parent / "session_index.jsonl", max_lines=None)
+            if isinstance(entry.get("id"), str)
+        }
         for path in _codex_rollout_paths(base):
             scanned += 1
             if scanned > _CODEX_SCAN_LIMIT:
@@ -473,7 +522,7 @@ def _list_codex(workdir: str, limit: int) -> List[CliSessionCandidate]:
                     cli="codex",
                     session_id=session_id,
                     mtime=_mtime(path),
-                    preview=_codex_preview(path),
+                    preview=titles.get(session_id) or _codex_preview(path),
                 )
             )
             if len(out) >= limit:
@@ -510,12 +559,12 @@ def _list_opencode(workdir: str, limit: int) -> List[CliSessionCandidate]:
         try:
             # Child sessions belong to the `task` tool, they are not resumable turns.
             rows = conn.execute(
-                "SELECT id, time_updated FROM session"
+                "SELECT id, time_updated, title FROM session"
                 " WHERE directory = ? AND parent_id IS NULL AND time_archived IS NULL"
                 " ORDER BY time_updated DESC LIMIT ?",
                 (target, int(limit)),
             ).fetchall()
-            for session_id, time_updated in rows:
+            for session_id, time_updated, title in rows:
                 sid = str(session_id or "").strip()
                 if not sid or sid in seen:
                     continue
@@ -525,7 +574,7 @@ def _list_opencode(workdir: str, limit: int) -> List[CliSessionCandidate]:
                         cli="opencode",
                         session_id=sid,
                         mtime=float(time_updated or 0) / 1000.0,
-                        preview=_clean_preview(_opencode_first_user_text(conn, sid)),
+                        preview=_clean_title(title) or _clean_preview(_opencode_first_user_text(conn, sid)),
                     )
                 )
         except Exception:
@@ -535,7 +584,35 @@ def _list_opencode(workdir: str, limit: int) -> List[CliSessionCandidate]:
     return out
 
 
+def _list_agy(workdir: str, limit: int) -> List[CliSessionCandidate]:
+    workspace_uri = Path(workdir).resolve().as_uri()
+    databases = [
+        (_mtime(path), path)
+        for home in _home_dirs()
+        for path in (home / ".gemini" / "antigravity-cli" / "conversations").glob("*.db")
+    ]
+    found: List[CliSessionCandidate] = []
+    seen: set[str] = set()
+    for mtime, path in sorted(databases, key=lambda entry: entry[0], reverse=True):
+        if path.stem in seen:
+            continue
+        try:
+            preview = agy.session_preview(path, workspace_uri)
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("agy session history could not read %s", path, exc_info=True)
+            continue
+        if preview is None:
+            continue
+        seen.add(path.stem)
+        label = _clean_title(agy.session_title(path)) or _clean_preview(preview)
+        found.append(CliSessionCandidate("agy", path.stem, mtime, label))
+        if len(found) >= limit:
+            break
+    return found
+
+
 _LISTERS: Dict[str, Callable[[str, int], List[CliSessionCandidate]]] = {
+    "agy": _list_agy,
     "claude": _list_claude,
     "codex": _list_codex,
     "gemini": _list_gemini,
