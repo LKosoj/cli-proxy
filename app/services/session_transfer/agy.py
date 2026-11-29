@@ -161,6 +161,42 @@ def read_session(session_id: str, workspace: str, username: str | None = None) -
     return CanonicalSession("agy", session_id, workspace, messages) if messages else None
 
 
+def session_preview(path: Path, workspace_uri: str) -> str | None:
+    """Return the first prompt, or None if the database is not a dialog for this workspace."""
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute(
+            "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'"
+            " AND EXISTS (SELECT 1 FROM trajectory_meta WHERE cascade_id = ?)",
+            (path.stem,),
+        ).fetchone()
+        if row is None or _text(_fields(row[0]), 7) != workspace_uri:
+            return None
+        rows = db.execute(
+            "SELECT step_payload FROM steps WHERE step_type = ? AND status = ? ORDER BY idx",
+            (_USER_INPUT, _DONE),
+        )
+        for (payload,) in rows:
+            if payload and (message := _message(_USER_INPUT, payload, b"")):
+                return message.content
+    return ""
+
+
+def session_title(path: Path) -> str:
+    index = path.parent.parent / "conversation_summaries.db"
+    if not index.is_file():
+        return ""
+    try:
+        with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute(
+                "SELECT title FROM conversation_summaries WHERE conversation_id = ?",
+                (path.stem,),
+            ).fetchone()
+    except sqlite3.Error:
+        logger.warning("agy session title could not read %s", index, exc_info=True)
+        return ""
+    return row[0] if row else ""
+
+
 def _step(
     index: int, message: CanonicalMessage, session_id: str, trajectory_id: str, now: float,
 ) -> tuple[int, int, int, bytes, bytes]:

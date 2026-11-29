@@ -16,6 +16,8 @@ import pytest
 
 from app.services import cli_session_history
 from app.services.cli_session_history import CliSessionCandidate, list_recent_cli_sessions
+from app.services.session_transfer import agy
+from app.services.session_transfer.canonical import CanonicalMessage, CanonicalSession
 from bot import BotApp
 from config import AppConfig, DefaultsConfig, MCPConfig, TelegramConfig, ToolConfig
 from sessions import session_ui as session_ui_module
@@ -136,6 +138,25 @@ def test_claude_respects_explicit_limit(fake_home):
     assert [candidate.session_id for candidate in found] == ["sid-2", "sid-1"]
 
 
+@pytest.mark.parametrize(("cli", "relative_path", "title_records"), [
+    ("claude", ".claude/projects/-srv-demo-app/sid.jsonl", [
+        {"type": "custom-title", "customTitle": "Старое имя"},
+        {"type": "custom-title", "customTitle": "<Вручную>"},
+        {"type": "ai-title", "aiTitle": "Автоматическое имя"},
+    ]),
+    ("qwen", ".qwen/projects/-srv-demo-app/chats/sid.jsonl", [
+        {"type": "system", "subtype": "custom_title", "systemPayload": {"customTitle": "Старое имя"}},
+        {"type": "system", "subtype": "custom_title", "systemPayload": {"customTitle": "<Вручную>"}},
+    ]),
+])
+def test_jsonl_pickers_read_latest_rename_beyond_the_prompt_scan(fake_home, cli, relative_path, title_records):
+    records = [{"type": "user", "message": {"content": "Первый запрос", "parts": [{"text": "Первый запрос"}]}}]
+    records.extend([{"type": "assistant"}] * 201)
+    _write_lines(fake_home / relative_path, records + title_records, 1_700_000_000)
+
+    assert [item.preview for item in list_recent_cli_sessions(cli, "/srv/demo/app")] == ["<Вручную>"]
+
+
 def test_codex_lists_only_sessions_of_this_workdir(fake_home):
     _write_codex_rollout(
         fake_home,
@@ -160,6 +181,17 @@ def test_codex_lists_only_sessions_of_this_workdir(fake_home):
 
     assert [candidate.session_id for candidate in found] == ["019f746c"]
     assert found[0].preview == "почему упал деплой?"
+
+    _write_lines(
+        fake_home / ".codex" / "session_index.jsonl",
+        [
+            {"id": "019f746c", "thread_name": "Первое имя"},
+            {"id": "019f746c", "thread_name": "Новое имя"},
+            {"id": "019f0000", "thread_name": "Чужое имя"},
+        ],
+        1_700_000_300,
+    )
+    assert [item.preview for item in list_recent_cli_sessions("codex", "/srv/demo/app")] == ["Новое имя"]
 
 
 def test_qwen_lists_sessions_for_dotted_workdir(fake_home):
@@ -208,6 +240,24 @@ def test_gemini_lists_sessions_matching_project_hash(fake_home):
         "11111111-1111-1111-1111-111111111111"
     ]
     assert found[0].preview == "What is 2 + 2?"
+
+    _write_lines(
+        chats / "session-jsonl.jsonl",
+        [
+            {"sessionId": "jsonl", "projectHash": project_hash, "summary": "Раннее название"},
+            {"type": "user", "content": [{"text": "Запрос в новом формате"}]},
+            {"$set": {"summary": "Название Gemini"}},
+        ],
+        1_700_000_600,
+    )
+    _write_lines(
+        chats / "session-empty.jsonl",
+        [{"sessionId": "empty", "projectHash": project_hash}],
+        1_700_000_700,
+    )
+    assert [item.preview for item in list_recent_cli_sessions("gemini", workdir)] == [
+        "Название Gemini", "What is 2 + 2?",
+    ]
 
 
 def test_grok_lists_sessions_with_summary_preview(fake_home):
@@ -311,7 +361,7 @@ def test_opencode_lists_top_level_sessions_of_this_workspace_only(tmp_path, monk
     with conn:
         conn.execute(
             "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL,"
-            " time_updated INTEGER NOT NULL, time_archived INTEGER)"
+            " time_updated INTEGER NOT NULL, time_archived INTEGER, title TEXT)"
         )
         conn.execute(
             "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL)"
@@ -321,15 +371,15 @@ def test_opencode_lists_top_level_sessions_of_this_workspace_only(tmp_path, monk
             " session_id TEXT NOT NULL, data TEXT NOT NULL)"
         )
         rows = (
-            ("ses_new", None, "/srv/demo/app", 1_700_000_500_000, None),
-            ("ses_old", None, "/srv/demo/app", 1_700_000_000_000, None),
+            ("ses_new", None, "/srv/demo/app", 1_700_000_500_000, None, "Название opencode"),
+            ("ses_old", None, "/srv/demo/app", 1_700_000_000_000, None, ""),
             # Child sessions belong to the `task` tool, archived ones are hidden,
             # and another workdir must not leak in.
-            ("ses_child", "ses_new", "/srv/demo/app", 1_700_000_900_000, None),
-            ("ses_archived", None, "/srv/demo/app", 1_700_000_900_000, 1_700_000_950_000),
-            ("ses_alien", None, "/srv/other", 1_700_000_900_000, None),
+            ("ses_child", "ses_new", "/srv/demo/app", 1_700_000_900_000, None, ""),
+            ("ses_archived", None, "/srv/demo/app", 1_700_000_900_000, 1_700_000_950_000, ""),
+            ("ses_alien", None, "/srv/other", 1_700_000_900_000, None, ""),
         )
-        conn.executemany("INSERT INTO session VALUES (?, ?, ?, ?, ?)", rows)
+        conn.executemany("INSERT INTO session VALUES (?, ?, ?, ?, ?, ?)", rows)
         for session_id, text, synthetic in (
             ("ses_new", "обнови зависимости", False),
             # A synthetic first part is opencode's own context injection.
@@ -355,7 +405,7 @@ def test_opencode_lists_top_level_sessions_of_this_workspace_only(tmp_path, monk
     found = list_recent_cli_sessions("opencode", "/srv/demo/app")
 
     assert [(candidate.session_id, candidate.preview) for candidate in found] == [
-        ("ses_new", "обнови зависимости"),
+        ("ses_new", "Название opencode"),
         ("ses_old", ""),
     ]
     # Milliseconds in the store, seconds in the candidate.
@@ -368,12 +418,12 @@ def test_unknown_cli_and_empty_workdir_return_nothing(fake_home):
     assert list_recent_cli_sessions("claude", "/srv/demo/app", limit=0) == []
 
 
-def _build_app(tmp_path):
+def _build_app(tmp_path, cli_name="dummy"):
     cfg = AppConfig(
         telegram=TelegramConfig(token="", whitelist_chat_ids=[1], admlist_chat_ids=[1]),
         tools={
-            "dummy": ToolConfig(
-                name="dummy",
+            cli_name: ToolConfig(
+                name=cli_name,
                 mode="headless",
                 cmd=["bash", "-lc", "cat"],
             )
@@ -425,6 +475,46 @@ def _capture_edit(app):
 
     app.session_ui._edit_msg = _fake_edit_msg
     return captured
+
+
+def test_agy_resume_picker_lists_latest_dialogs_for_the_project(tmp_path, fake_home, monkeypatch):
+    monkeypatch.setenv("HOME", str(fake_home))
+    workdir = tmp_path / "project with spaces"
+    workdir.mkdir()
+    dialogs = []
+    for index in range(6):
+        folder = workdir if index < 5 else tmp_path
+        source = CanonicalSession("codex", "source", str(folder), [
+            CanonicalMessage("user", f"Запрос {index}"),
+            CanonicalMessage("user", "Продолжение"),
+        ])
+        dialog_id = agy.write_session(source, str(folder))
+        path = fake_home / ".gemini" / "antigravity-cli" / "conversations" / f"{dialog_id}.db"
+        os.utime(path, (100 + index, 100 + index))
+        dialogs.append(dialog_id)
+
+    with sqlite3.connect(path.parent.parent / "conversation_summaries.db") as index_db:
+        index_db.execute("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT)")
+        index_db.execute("INSERT INTO conversation_summaries VALUES (?, ?)", (dialogs[4], "Название Antigravity"))
+    index_db.close()
+
+    app = _build_app(tmp_path, "agy")
+    session = app.manager.create(1, "agy", str(workdir))
+    session.resume_token = dialogs[2]
+    captured = _capture_edit(app)
+
+    asyncio.run(app.session_ui.handle_callback(_Query(f"sess_resume:{session.id}"), 1, None))
+
+    buttons = [row[0] for row in captured["markup"].inline_keyboard[:4]]
+    assert [button.callback_data for button in buttons] == [
+        f"sess_rpick:{session.id}:{dialogs[index]}" for index in (4, 3, 2, 1)
+    ]
+    assert "Название Antigravity" in buttons[0].text
+    assert all(f"Запрос {index}" in button.text for index, button in zip((3, 2, 1), buttons[1:]))
+    assert buttons[2].text.startswith("✅")
+
+    asyncio.run(app.session_ui.handle_callback(_Query(buttons[0].callback_data), 1, None))
+    assert session.resume_token == dialogs[4]
 
 
 def test_resume_button_shows_recent_sessions_picker(tmp_path, monkeypatch):
