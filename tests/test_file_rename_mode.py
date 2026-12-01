@@ -96,6 +96,35 @@ def test_process_message_renames_file_and_exits_mode(tmp_path):
     asyncio.run(_run())
 
 
+def test_renaming_current_dir_moves_files_dir_and_pending_upload(tmp_path):
+    async def _run():
+        app = _build_app(tmp_path)
+        ui_key = app.telegram_ui_key(1)
+        source = tmp_path / "old_dir"
+        source.mkdir()
+
+        async def _send_message(**kwargs):
+            return types.SimpleNamespace(message_id=1)
+
+        async def _send_files_menu(_chat_id, _session, _context, edit_message=None, message_thread_id=None):
+            return None
+
+        app._send_files_menu = _send_files_menu
+        app.manager.active = lambda _chat_id: types.SimpleNamespace(workdir=str(tmp_path))
+        ctx = types.SimpleNamespace(bot=types.SimpleNamespace(send_message=_send_message))
+        app.ui_state.files_dir[ui_key] = str(source)
+        app.ui_state.files_pending_upload[ui_key] = {"dir": str(source), "root": str(tmp_path), "expires_at": 9e18}
+        app._start_files_rename_wait(chat_id=1, source_path=str(source), root_dir=str(tmp_path), context=ctx)
+        update = types.SimpleNamespace(effective_chat=types.SimpleNamespace(id=1), message=_msg("new_dir"))
+        await app.message_processor.process_message(update, ctx)
+
+        assert app.ui_state.files_dir[ui_key] == str(tmp_path / "new_dir")
+        assert app.ui_state.files_pending_upload[ui_key]["dir"] == str(tmp_path / "new_dir")
+        app.ui_state.files_pending_upload.pop(ui_key, None)
+
+    asyncio.run(_run())
+
+
 def test_file_rename_cancel_button_clears_mode(tmp_path):
     async def _run():
         app = _build_app(tmp_path)

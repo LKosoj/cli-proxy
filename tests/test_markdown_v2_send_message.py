@@ -870,3 +870,20 @@ def test_to_markdown_v2_keeps_plain_underscores_literal() -> None:
     raw = "foo_bar_baz path a_b c_d"
     out = to_markdown_v2(raw)
     assert out.replace("\\", "") == raw
+
+
+def test_chunked_send_keeps_keyboard_on_last_chunk():
+    from app.services.telegram_transport import TelegramTransportService
+
+    sent = []
+
+    async def send_func(**kwargs):
+        sent.append(kwargs)
+        return types.SimpleNamespace(message_id=len(sent))
+
+    service = TelegramTransportService(types.SimpleNamespace())
+    last = asyncio.run(service._send_chunked(send_func, {"chat_id": 1, "reply_markup": "kb"}, "x" * 9000))
+
+    assert len(sent) == 3
+    assert [("reply_markup" in item) for item in sent] == [False, False, True]
+    assert last.message_id == 3

@@ -580,7 +580,9 @@
       "next": "▶️ Next",
       "delete_dir": "🗑 Delete this folder",
       "confirm_yes": "✅ Yes",
-      "save_here": "💾 Save here (2 min)"
+      "save_here": "💾 Save here (2 min)",
+      "download": "⬇️ Download",
+      "rename_dir": "✏️ Rename folder"
     },
     "orch_transition": {
       "apply": "✅ Pass forward",
@@ -880,7 +882,12 @@
       "upload_expired": "File save mode has already expired. Press the save button again.",
       "upload_pending": "\n⏳ Awaiting file: {remaining} sec.",
       "upload_pending_other_dir": "\n⏳ File upload pending in another directory: {remaining} sec.",
-      "upload_timeout": "File save mode reset: no file was sent within 2 minutes."
+      "upload_timeout": "File save mode reset: no file was sent within 2 minutes.",
+      "card": "📄 {name}\nSize: {size} KB",
+      "preview_binary": "Binary file — no preview.",
+      "preview_empty": "File is empty.",
+      "preview_truncated": "Showing the first {kb} KB.",
+      "cannot_rename_root": "Cannot rename the root working directory."
     },
     "git": {
       "clone_done": "Cloning complete.",

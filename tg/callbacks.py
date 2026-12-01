@@ -77,6 +77,7 @@ class CallbackHandler(CallbackActionsMixin):
             (("eq", "dir_use_current"), self._cb_dir_use_current),
             (("eq", "file_save_here"), self._cb_file_save_here),
             (("prefix", "file_pick:"), self._cb_file_pick),
+            (("prefix", "file_dl:"), self._cb_file_download),
             (("prefix", "file_nav:"), self._cb_file_nav),
             (("prefix", "file_del:"), self._cb_file_del),
             (("prefix", "file_rename:"), self._cb_file_rename),
