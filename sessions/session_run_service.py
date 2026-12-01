@@ -3,6 +3,7 @@ import hashlib
 import logging
 import re
 import time
+import uuid
 from collections.abc import Mapping
 from typing import List, Optional, Tuple
 
@@ -16,14 +17,16 @@ from app.services.assistant_preview_service import (
     assistant_preview_supported_dest,
     watch_session_assistant_preview,
 )
+from app.services.cli_backends import acp_backend
 from app.services.cli_backends.terminal_screen import DEFAULT_HEIGHT
-from app.services.cli_backends.tmux_backend import TmuxExecutionBackend, TmuxRecoveryRequest
+from app.services.cli_backends.tmux_backend import _RECOVERY_DEST_KEYS, TmuxExecutionBackend, TmuxRecoveryRequest
 from app.services.input_dispatch_models import DIRECT_TMUX_DEST_KEY, QueuedInputBlocked
 from app.services.logging_service import bind_session_log_context
 
 from app.services.runtime_progress_service import clear_runtime_progress, emit_runtime_progress
 from app.services.task_bearing_cli_hook_service import get_task_bearing_cli_hook_service
 from app.services.session_tick_history_store import clear_session_ticks
+from app.services.state_repository import get_state_repository
 from app.services.telegram_transport import TelegramEditOutcome
 from session import (
     consume_session_cli_switch_notice_text,
@@ -81,6 +84,8 @@ _log = logging.getLogger(__name__)
 # Telegram принимает callback_data не длиннее 64 байт.
 _CLI_RETRY_CALLBACK_LIMIT = 64
 _CLI_CAPACITY_RETRY_DELAY_SEC = 60.0
+_ACP_ACTIVE_TURNS_NAMESPACE = "_acp_active_turns"
+_ACP_CONTINUE_PROMPT = "продолжи"
 # Ошибки, после которых тот же запрос имеет смысл отправить ещё раз.
 _CLI_RETRYABLE_ERROR_PARTS = (
     "at capacity",
@@ -323,8 +328,8 @@ class SessionRunService:
         await asyncio.sleep(_CLI_CAPACITY_RETRY_DELAY_SEC)
         await self.run_prompt(session, "продолжи", dest, context, capacity_retry=True)
 
-    def _recovery_dest(self, session, request: TmuxRecoveryRequest) -> dict:
-        persisted = dict(request.dest or {})
+    def _recovery_dest(self, session, persisted_dest: Optional[dict]) -> dict:
+        persisted = dict(persisted_dest or {})
         chat_id = persisted.get("chat_id")
         if chat_id is None:
             scope = getattr(session, "conversation_scope", None)
@@ -407,7 +412,7 @@ class SessionRunService:
         return recovered
 
     def _start_tmux_recovery(self, session, request: TmuxRecoveryRequest, context) -> bool:
-        dest = self._recovery_dest(session, request)
+        dest = self._recovery_dest(session, request.dest)
         if str(dest.get("kind") or "telegram").strip().lower() == "telegram" and dest.get("chat_id") is None:
             _log.error(
                 "tmux recovery skipped: Telegram destination is missing session=%s request_id=%s",
@@ -435,6 +440,90 @@ class SessionRunService:
             session._active_execution_backend = "none"
             session.busy = False
         return started
+
+    def _acp_turns_repository(self):
+        config = getattr(self.bot_app, "config", None)
+        defaults = getattr(config, "defaults", None)
+        state_path = getattr(defaults, "state_path", None)
+        return get_state_repository(state_path) if state_path else None
+
+    def _mark_acp_turn(self, session, dest: dict, *, active: bool) -> None:
+        """Метка «ход acp идёт» переживает перезапуск бота: по ней шлём «продолжи»."""
+
+        repo = self._acp_turns_repository()
+        uid = session_runtime_uid(session)
+        if repo is None or not uid:
+            return
+        entry = {key: dest.get(key) for key in _RECOVERY_DEST_KEYS if key in dest}
+
+        def _update(bucket: dict) -> dict:
+            if active:
+                bucket[uid] = {"dest": entry, "started_at": time.time()}
+            else:
+                bucket.pop(uid, None)
+            return bucket
+
+        repo.update_namespace(_ACP_ACTIVE_TURNS_NAMESPACE, _update)
+
+    async def recover_acp_turns(self, context) -> int:
+        """После перезапуска продолжить ходы acp, прерванные выключением бота."""
+
+        repo = self._acp_turns_repository()
+        if repo is None:
+            return 0
+        pending = repo.read_namespace(_ACP_ACTIVE_TURNS_NAMESPACE)
+        if not pending:
+            return 0
+        # Одна попытка на ход: при повторном падении «продолжи» не зацикливается.
+        repo.write_namespace(_ACP_ACTIVE_TURNS_NAMESPACE, {})
+        manager = getattr(self.bot_app, "manager", None)
+        recovered = 0
+        for uid, entry in pending.items():
+            session = manager.get_by_uid(uid) if manager is not None else None
+            if session is None or get_session_execution_backend(session) != "acp":
+                _log.info("acp startup recovery skipped uid=%s: session missing or backend changed", uid)
+                continue
+            dest = self._recovery_dest(session, (entry or {}).get("dest") if isinstance(entry, dict) else None)
+            if str(dest.get("kind") or "telegram").strip().lower() == "telegram" and dest.get("chat_id") is None:
+                _log.error("acp startup recovery skipped uid=%s: Telegram destination is missing", uid)
+                continue
+            if self.start_prompt_task(session, _ACP_CONTINUE_PROMPT, dest, context, task_name="acp_recovery"):
+                recovered += 1
+        return recovered
+
+    def _acp_ask_callback(self, session, dest: dict, context):
+        """Вопрос агента — карточка в Telegram; ответ приходит через acp_backend.resolve_question."""
+
+        async def _ask(question: acp_backend.AcpQuestion) -> Optional[str]:
+            chat_id = dest.get("chat_id")
+            if chat_id is None:
+                _log.warning("acp question cancelled: no Telegram destination session=%s", session.id)
+                return None
+            qid = f"acp-{uuid.uuid4().hex[:12]}"
+            pending_questions = self.bot_app.ui_state.pending_questions
+            if question.multi_select:
+                # _send_ask_question берёт флаг множественного выбора из прежней записи.
+                pending_questions[qid] = {"tmux_multi_select": True}
+            waiter = acp_backend.expect_answer(qid)
+            try:
+                await self.bot_app._send_ask_question(
+                    context,
+                    int(chat_id),
+                    str(session.id),
+                    qid,
+                    question.question,
+                    list(question.options),
+                    allow_custom=question.allow_custom,
+                    system_options=False,
+                    message_thread_id=dest.get("message_thread_id"),
+                )
+                return await waiter
+            finally:
+                acp_backend.forget_answer(qid)
+                if qid in pending_questions:
+                    self.bot_app._clear_pending_question(qid)
+
+        return _ask
 
     async def _detach_tmux_monitor(self, session) -> None:
         """Снять текущие задачи сессии, не трогая сам CLI в pane."""
@@ -1230,6 +1319,7 @@ class SessionRunService:
                 preview_task: Optional[asyncio.Task] = None
                 send_output_scheduled = False
                 managed_tmux = False
+                acp_turn = False
                 queue_drain_allowed = False
                 hook_config = getattr(session, "config", None) or getattr(self.bot_app, "config", None)
                 try:
@@ -1247,6 +1337,7 @@ class SessionRunService:
                             **self._telegram_reply_kwargs(dest, session=session),
                         )
                     managed_tmux = recovery_request is not None or get_session_execution_backend(session) == "tmux"
+                    acp_turn = recovery_request is None and get_session_execution_backend(session) == "acp"
                     queue_drain_allowed = not managed_tmux
                     if hook_config is not None and recovery_request is None:
                         hook = get_task_bearing_cli_hook_service(hook_config)
@@ -1291,7 +1382,13 @@ class SessionRunService:
                                 "prompt": prompt,
                                 "dest": dict(dest or {}),
                             }
+                        if acp_turn:
+                            run_kwargs["acp_ask"] = self._acp_ask_callback(session, dest, context)
+                            self._mark_acp_turn(session, dest, active=True)
                         output = await session.run_prompt(prompt_for_cli, **run_kwargs)
+                    if acp_turn:
+                        # Ход завершён: даже на выключении «продолжи» уже не нужно.
+                        self._mark_acp_turn(session, dest, active=False)
                     _rp_log.info("[run_prompt] session.run_prompt returned session=%s output_len=%d", session.id, len(output))
                     if preview_stop_event is not None:
                         preview_stop_event.set()
@@ -1442,6 +1539,11 @@ class SessionRunService:
                         )
                     await self._clear_telegram_assistant_preview(session, dest, context)
                 finally:
+                    # На выключении метка остаётся: после старта ход продолжит «продолжи».
+                    if acp_turn and not (
+                        self._is_shutting_down() or getattr(session, "_preserve_tmux_on_shutdown", False)
+                    ):
+                        self._mark_acp_turn(session, dest, active=False)
                     if preview_stop_event is not None and not preview_stop_event.is_set():
                         preview_stop_event.set()
                     if preview_task is not None and not preview_task.done():

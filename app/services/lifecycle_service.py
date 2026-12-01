@@ -36,6 +36,12 @@ def build_post_init(bot_app) -> Callable[[Application], asyncio.Future]:
                     logging.getLogger(__name__).info("restored %d active tmux request(s)", recovered)
             except Exception:
                 logging.getLogger(__name__).exception("tmux startup reconciliation failed")
+            try:
+                continued = await session_management.recover_acp_turns(SimpleNamespace(bot=application.bot))
+                if continued:
+                    logging.getLogger(__name__).info("continued %d interrupted acp turn(s)", continued)
+            except Exception:
+                logging.getLogger(__name__).exception("acp startup recovery failed")
         scheduler_service = getattr(bot_app, "scheduler_service", None)
         if scheduler_service is not None:
             await scheduler_service.start()

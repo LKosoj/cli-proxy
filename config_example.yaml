@@ -117,7 +117,9 @@ tools:
     enabled: true
     interactive_cmd: ["agy"]
     interactive_resume_cmd: ["agy", "--conversation", "{resume}"]
-    execution_backends: ["headless", "tmux"]
+    # Постоянный процесс `agy acp` (Agent Client Protocol) на сессию, закрывается после часа простоя.
+    acp_cmd: ["agy", "acp"]
+    execution_backends: ["headless", "tmux", "acp"]
     default_execution_backend: "headless"
     help_cmd: "/help"
   opencode:
