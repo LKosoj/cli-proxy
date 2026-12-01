@@ -54,6 +54,7 @@ class ToolConfig:
     image_cmd: Optional[List[str]] = None
     interactive_cmd: Optional[List[str]] = None
     interactive_resume_cmd: Optional[List[str]] = None
+    acp_cmd: Optional[List[str]] = None
     prompt_regex: Optional[str] = None
     resume_regex: Optional[str] = None
     help_cmd: Optional[str] = None

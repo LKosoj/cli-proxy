@@ -54,4 +54,5 @@ Instruction node for `config.py` area.
 - project-maintainers
 
 ## Last reviewed
+- 2026-12-01 — `ToolConfig.acp_cmd` — команда постоянного процесса Agent Client Protocol для backend `acp`.
 - 2026-07-07T00:00:00Z

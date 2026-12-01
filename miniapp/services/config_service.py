@@ -388,7 +388,7 @@ def config_schema() -> Dict[str, Any]:
                         "description": "Default CLI for new sessions.",
                     },
                     "default_execution_backend": {
-                        "type": "enum[headless,tmux]",
+                        "type": "enum[headless,tmux,acp]",
                         "required": True,
                         "description": "Default CLI execution backend for new sessions.",
                     },

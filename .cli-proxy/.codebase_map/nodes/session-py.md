@@ -54,6 +54,7 @@ Instruction node for `session.py` area.
 - project-maintainers
 
 ## Last reviewed
+- 2026-12-01 — Добавлен backend `acp`: `Session._run_acp` запускает ход через `acp_backend.run_turn` (модель и effort передаются в `run_turn` и выставляются через `session/set_config_option`, команда без флагов; id диалога пишется в `resume_token` сразу после `session/new`/`session/load`, а при `force_fresh` основной диалог не трогается), `interrupt` шлёт `session/cancel`, `close` завершает процесс.
 - 2026-11-25 — Headless передаёт в превью список работающих сабагентов из структурированного вывода CLI.
 - 2026-11-25 — При сохранении очереди остаются запросы с вложениями без текста и идентификаторы запросов.
 - 2026-11-25 — Headless Antigravity отправляет запрос после подтверждения ID продолженного диалога. Поток JSON читается полными строками.

@@ -337,7 +337,20 @@ def test_tool_execution_backends_reject_unknown_backend() -> None:
         AppConfigModel.model_validate(payload)
 
     assert "tools.codex.execution_backends.1" in str(exc_info.value)
-    assert "Input should be 'headless' or 'tmux'" in str(exc_info.value)
+    assert "Input should be 'headless', 'tmux' or 'acp'" in str(exc_info.value)
+
+
+def test_tool_acp_backend_requires_acp_cmd() -> None:
+    payload = _build_payload()
+    payload["tools"]["codex"]["execution_backends"] = ["headless", "acp"]
+
+    with pytest.raises(ValidationError) as exc_info:
+        AppConfigModel.model_validate(payload)
+    assert "acp_cmd is required when acp execution backend is enabled" in str(exc_info.value)
+
+    payload["tools"]["codex"]["acp_cmd"] = "agy acp"
+    model = AppConfigModel.model_validate(payload)
+    assert model.tools["codex"].acp_cmd == ["agy acp"]
 
 
 def test_tool_execution_backends_reject_duplicates() -> None:

@@ -240,10 +240,11 @@ class SessionCliSwitchResult:
 
 EXECUTION_BACKEND_HEADLESS = "headless"
 EXECUTION_BACKEND_TMUX = "tmux"
+EXECUTION_BACKEND_ACP = "acp"
 EXECUTION_BACKEND_INTERACTIVE = "interactive"
-SESSION_EXECUTION_BACKENDS = frozenset({EXECUTION_BACKEND_HEADLESS, EXECUTION_BACKEND_TMUX})
+SESSION_EXECUTION_BACKENDS = frozenset({EXECUTION_BACKEND_HEADLESS, EXECUTION_BACKEND_TMUX, EXECUTION_BACKEND_ACP})
 RUNTIME_EXECUTION_BACKENDS = frozenset(
-    {EXECUTION_BACKEND_HEADLESS, EXECUTION_BACKEND_TMUX, EXECUTION_BACKEND_INTERACTIVE}
+    {EXECUTION_BACKEND_HEADLESS, EXECUTION_BACKEND_TMUX, EXECUTION_BACKEND_ACP, EXECUTION_BACKEND_INTERACTIVE}
 )
 
 
@@ -972,6 +973,7 @@ class Session:
         *,
         force_fresh: bool = False,
         tmux_request_context: Optional[Dict[str, Any]] = None,
+        acp_ask: Optional[Callable[[Any], Any]] = None,
     ) -> str:
         # Ошибка прошлого хода не должна прилипнуть к новому запросу.
         self.last_cli_terminal_error = ""
@@ -982,6 +984,12 @@ class Session:
         raw_attachments = list(image_paths) if image_paths else ([image_path] if image_path else [])
         attachments = [value for value in (str(p or "").strip() for p in raw_attachments) if value]
         selected_backend = get_session_execution_backend(self)
+        if selected_backend == EXECUTION_BACKEND_ACP:
+            prompt_to_send = prompt
+            if attachments:
+                refs = " ".join(build_attachment_ref(p, self.workdir) for p in attachments)
+                prompt_to_send = f"{prompt.strip()} {refs}" if prompt.strip() else f"Расскажи о {refs}"
+            return await self._run_acp(prompt_to_send, ask=acp_ask, force_fresh=force_fresh)
         if selected_backend == EXECUTION_BACKEND_TMUX and attachments:
             refs = " ".join(build_attachment_ref(p, self.workdir) for p in attachments)
             prompt_to_send = f"{prompt.strip()} {refs}" if prompt.strip() else f"Расскажи о {refs}"
@@ -1072,6 +1080,69 @@ class Session:
         finally:
             if self._active_execution_backend == EXECUTION_BACKEND_TMUX:
                 self._active_execution_backend = "none"
+
+    async def _run_acp(
+        self,
+        prompt: str,
+        *,
+        ask: Optional[Callable[[Any], Any]] = None,
+        force_fresh: bool = False,
+    ) -> str:
+        from app.services.cli_backends import acp_backend
+
+        if not self.tool.acp_cmd:
+            raise RuntimeError(f"tools.{self.tool.name}.acp_cmd is not configured")
+        # Модель и уровень рассуждений выставляются внутри диалога, а не флагами.
+        cmd = list(self.tool.acp_cmd)
+        env = os.environ.copy()
+        runtime_uid = session_runtime_uid(self)
+        if runtime_uid:
+            env["CLI_PROXY_SESSION_UID"] = runtime_uid
+        else:
+            env.pop("CLI_PROXY_SESSION_UID", None)
+        for key, value in (self.tool.env or {}).items():
+            if value is not None:
+                env[key] = resolve_env_value(str(value))
+        self.last_cli_raw_stream_path = None
+        self.last_cli_normalized_stream_path = None
+        accumulated = ""
+
+        def _on_event(event: Any) -> None:
+            nonlocal accumulated
+            if event.kind == "assistant_text":
+                accumulated += event.text or ""
+                self._update_activity(accumulated, tick_kind="assistant_text", replace_last=True)
+            elif event.text:
+                self._update_activity(event.text, tick_kind=event.kind)
+
+        def _on_session(session_id: str) -> None:
+            # Как в headless: id диалога фиксируется до конца хода, чтобы
+            # прерывание или перезапуск продолжали этот же диалог.
+            if not force_fresh and session_id:
+                self.resume_token = session_id
+
+        self._active_execution_backend = EXECUTION_BACKEND_ACP
+        try:
+            result = await acp_backend.run_turn(
+                key=runtime_uid or self.id,
+                cmd=cmd,
+                cwd=self.workdir,
+                env=env,
+                resume_token="" if force_fresh else str(self.resume_token or ""),
+                prompt=prompt,
+                on_event=_on_event,
+                ask=ask,
+                on_session=_on_session,
+                model=get_session_cli_model(self, self.tool.name) or "",
+                effort=get_session_cli_effort(self, self.tool.name) or "",
+            )
+        finally:
+            if self._active_execution_backend == EXECUTION_BACKEND_ACP:
+                self._active_execution_backend = "none"
+        notices = [f"⚠️ {item}" for item in (*result.warnings, result.error) if item]
+        if notices:
+            return "\n\n".join(part for part in (result.text.strip(), *notices) if part)
+        return result.text
 
     async def recover_tmux_request(self, request: Any) -> str:
         from app.services.cli_backends import TmuxExecutionBackend
@@ -1942,6 +2013,20 @@ class Session:
 
     def interrupt(self) -> None:
         active_backend = str(getattr(self, "_active_execution_backend", "") or "").strip().lower()
+        if active_backend == EXECUTION_BACKEND_ACP:
+            # На выключении процесс закрывает close(), а незавершённый ход
+            # продолжит восстановление после старта.
+            if self._preserve_tmux_on_shutdown:
+                return
+            from app.services.cli_backends import acp_backend
+
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                acp_backend.release(session_runtime_uid(self) or self.id)
+            else:
+                acp_backend.request_cancel(session_runtime_uid(self) or self.id)
+            return
         if active_backend == EXECUTION_BACKEND_TMUX:
             if self._preserve_tmux_on_shutdown:
                 logger.info("tmux interrupt skipped during shutdown session_id=%s", self.id)
@@ -2113,6 +2198,9 @@ class Session:
             except Exception:
                 logging.getLogger(__name__).exception("interactive child close failed")
         self.close_headless_process()
+        from app.services.cli_backends import acp_backend
+
+        acp_backend.release(session_runtime_uid(self) or self.id)
         if preserve_tmux:
             return
         try:

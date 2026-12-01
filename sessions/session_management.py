@@ -278,6 +278,9 @@ class SessionManagement:
     async def recover_tmux_sessions(self, context: ContextTypes.DEFAULT_TYPE) -> int:
         return await self._run_service.recover_tmux_sessions(context)
 
+    async def recover_acp_turns(self, context: ContextTypes.DEFAULT_TYPE) -> int:
+        return await self._run_service.recover_acp_turns(context)
+
     async def reread_tmux_output(
         self, session: Session, context: ContextTypes.DEFAULT_TYPE, *, include_existing: bool = False,
     ) -> str:

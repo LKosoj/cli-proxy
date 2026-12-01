@@ -67,6 +67,7 @@ def adapt_validated_settings(settings: ValidatedSettings, *, path: str) -> "AppC
             image_cmd=list(tool.image_cmd) if tool.image_cmd else None,
             interactive_cmd=list(tool.interactive_cmd) if tool.interactive_cmd else None,
             interactive_resume_cmd=list(tool.interactive_resume_cmd) if tool.interactive_resume_cmd else None,
+            acp_cmd=list(tool.acp_cmd) if tool.acp_cmd else None,
             prompt_regex=tool.prompt_regex,
             resume_regex=tool.resume_regex,
             help_cmd=tool.help_cmd,

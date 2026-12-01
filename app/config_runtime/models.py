@@ -11,7 +11,7 @@ NonNegativeInt = Annotated[int, Field(ge=0)]
 NonNegativeFloat = Annotated[float, Field(ge=0)]
 PortNumber = Annotated[int, Field(ge=1, le=65535)]
 SupportedLang = Literal["ru", "en", "zh", "de"]
-ExecutionBackendName = Literal["headless", "tmux"]
+ExecutionBackendName = Literal["headless", "tmux", "acp"]
 
 
 def _normalize_string_or_list(value: Any) -> Any:
@@ -92,6 +92,8 @@ class ToolConfigModel(ConfigModel):
     image_cmd: Optional[list[NonEmptyStr]] = Field(default=None, min_length=1)
     interactive_cmd: Optional[list[NonEmptyStr]] = Field(default=None, min_length=1)
     interactive_resume_cmd: Optional[list[NonEmptyStr]] = Field(default=None, min_length=1)
+    # Команда постоянного процесса Agent Client Protocol (JSON-RPC через stdio), например `agy acp`.
+    acp_cmd: Optional[list[NonEmptyStr]] = Field(default=None, min_length=1)
     prompt_regex: Optional[NonEmptyStr] = None
     resume_regex: Optional[NonEmptyStr] = None
     help_cmd: Optional[NonEmptyStr] = None
@@ -110,6 +112,7 @@ class ToolConfigModel(ConfigModel):
         "image_cmd",
         "interactive_cmd",
         "interactive_resume_cmd",
+        "acp_cmd",
         "auto_commands",
         "execution_backends",
         mode="before",
@@ -129,6 +132,8 @@ class ToolConfigModel(ConfigModel):
             raise ValueError("default_execution_backend must be listed in execution_backends")
         if "tmux" in backends and not self.interactive_cmd:
             raise ValueError("interactive_cmd is required when tmux execution backend is enabled")
+        if "acp" in backends and not self.acp_cmd:
+            raise ValueError("acp_cmd is required when acp execution backend is enabled")
         return self
 
 

@@ -1522,9 +1522,13 @@ class BotApp:
             self._pending_custom_input_status_by_chat[ui_key] = "cancelled"
             return True
 
+        from app.services.cli_backends import acp_backend
+
         runtime = self.get_runtime_by_capability("resolve_question")
         try:
-            resolved = bool(runtime and runtime.resolve_question(active_qid, answer))
+            resolved = acp_backend.resolve_question(active_qid, answer) or bool(
+                runtime and runtime.resolve_question(active_qid, answer)
+            )
         except Exception as e:
             logging.getLogger(__name__).exception("resolve_question failed question_id=%s err=%s", active_qid, e)
             self._pending_custom_input_status_by_chat[ui_key] = "stale"

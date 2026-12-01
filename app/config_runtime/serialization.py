@@ -26,6 +26,7 @@ def _serialize_tool(tool: "ToolConfig") -> dict[str, Any]:
         "interactive_resume_cmd": (
             list(tool.interactive_resume_cmd) if getattr(tool, "interactive_resume_cmd", None) else None
         ),
+        "acp_cmd": list(tool.acp_cmd) if getattr(tool, "acp_cmd", None) else None,
         "prompt_regex": tool.prompt_regex,
         "resume_regex": tool.resume_regex,
         "help_cmd": tool.help_cmd,

@@ -222,11 +222,15 @@ class ProtocolActionsMixin:
             await self._edit_msg(context, query, t("msg.ask.choice_selected", lang, answer=answer))
             await self.bot_app.session_management.reread_tmux_output(tmux_sess, context)
             return True
-        runtime = None
-        getter = getattr(self.bot_app, "get_runtime_by_capability", None)
-        if callable(getter):
-            runtime = getter("resolve_question")
-        resolved = bool(runtime and runtime.resolve_question(question_id, answer))
+        from app.services.cli_backends import acp_backend
+
+        resolved = acp_backend.resolve_question(question_id, answer)
+        if not resolved:
+            runtime = None
+            getter = getattr(self.bot_app, "get_runtime_by_capability", None)
+            if callable(getter):
+                runtime = getter("resolve_question")
+            resolved = bool(runtime and runtime.resolve_question(question_id, answer))
         self.bot_app._clear_pending_question(question_id)
         if not resolved:
             await self._edit_msg(context, query, t("msg.ask.answer_already_received", lang))

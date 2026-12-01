@@ -8,7 +8,7 @@ Instruction node for `app` area.
 ## Scope
 - Source glob: `app/**`
 - Estimated files: 168
-- Current files: 172 under `app/**` as of last review.
+- Current files: 176 under `app/**` as of last review.
 
 ## Instructions for agent
 - Read only files relevant to the active task.
@@ -27,6 +27,7 @@ Instruction node for `app` area.
 - `app/bootstrap.py`
 - `app/config_runtime/adapter.py`
 - `app/config_runtime/field_paths.py`
+- `app/services/cli_backends/acp_backend.py`
 - `app/services/cli_backends/pane_signals.py`
 - `app/services/cli_backends/pane_title_status.py`
 - `app/services/cli_backends/tmux_backend.py`
@@ -94,6 +95,7 @@ Instruction node for `app` area.
 
 ## Last reviewed
 
+- 2026-12-01 — Добавлено подключение `acp` (`app/services/cli_backends/acp_backend.py`): постоянный процесс `agy acp` на сессию по Agent Client Protocol (JSON-RPC через stdio), закрытие после часа простоя, `session/new`/`session/load` по `resume_token`, модель и `thought_level` через `session/set_config_option` по `configOptions` агента (старый id `модель-уровень` делится, отказ агента и недоступное значение → предупреждение без падения хода, сброс возвращает исходное значение диалога), автоподтверждение разрешений, вопросы `elicitation/create` через колбэк, прерывание `session/cancel`; `lifecycle_service` после старта продолжает прерванные выключением ходы. Поле `tools.<cli>.acp_cmd` в `config_runtime`.
 - 2026-11-29 — `cli_session_history` показывает недавние диалоги Antigravity и подгружает сохранённые названия диалогов в меню Resume.
 - 2026-11-27 — `TmuxExecutionBackend` отбрасывает стоящую панель `agy` по экрану простоя (`? for shortcuts` без `esc to cancel` и 0 сабагентов) даже после `blocked` и при шуме `pane.log`; `_parse_agy_pane_subagents` сохраняет имена сабагентов при скрытом поле ввода `>`; `AssistantPreviewRateLimiter` хранит отложенные обновления отдельно по каждому `owner` (сессии/топику) внутри `chat_id`.
 - 2026-11-27 — `TmuxExecutionBackend._has_agy_input_prompt` принимает поле ввода `agy` с подсказкой-плейсхолдером вида `> Accept-edits mode: ...` между рамками `──`.

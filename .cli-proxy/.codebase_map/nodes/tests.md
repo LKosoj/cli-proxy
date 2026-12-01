@@ -8,7 +8,7 @@ Instruction node for `tests` area.
 ## Scope
 - Source glob: `tests/**`
 - Estimated files: 566
-- Current files: 375 under `tests/**` as of last review.
+- Current files: 388 under `tests/**` as of last review.
 
 ## Instructions for agent
 - Read only files relevant to the active task.
@@ -92,6 +92,7 @@ Instruction node for `tests` area.
 - project-maintainers
 
 ## Last reviewed
+- 2026-12-01 — Добавлены `tests/test_acp_backend.py` и поддельный агент `tests/fake_agy_acp.py`: поток текста, повторное использование процесса, повтор истории при `session/load`, вопросы, прерывание, сбой процесса, закрытие по простою, `force_fresh`, модель и уровень через `session/set_config_option` с предупреждениями, сброс на «по умолчанию», отказ агента, отмена во время настроек, продолжение после перезапуска и карточка вопроса.
 - 2026-11-29 — Проверены сохранённые названия в Resume, фильтр по рабочей папке и сохранение выбранного ID.
 - 2026-11-27 — Добавлены тесты пропуска стоящей панели `agy` после `blocked`, выхода `observe` при шуме `pane.log`, извлечения имён сабагентов при скрытом поле ввода `>` и независимой очереди владельцев в `AssistantPreviewRateLimiter`.
 - 2026-11-26 — Проверены разбор и отправка одиночных и множественных вопросов `agy` в `tests/test_tmux_backend.py`.

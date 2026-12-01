@@ -13,11 +13,11 @@ Generated: 2026-06-17T10:39:27Z
 - **flake8 F824 в `tmux_backend.py`** — `nonlocal last_transcript_sizes` (`app/services/cli_backends/tmux_backend.py:1255`) не имеет эффекта: переменная только мутируется через `last_transcript_sizes[p] = ...`, но никогда не переприсваивается в этой области видимости, так что `nonlocal` для неё — мёртвая строка (`flake8 --select=F824` подтверждает). Предсуществующая проблема, не связана с текущими изменениями.
 
 ## Largest top-level areas
-- `tests`: 375 files
-- `app`: 172 files
+- `tests`: 388 files
+- `app`: 176 files
 - `miniapp`: 119 files
 - `modes`: 89 files
 - `agent`: 51 files
-- `tg`: 18 files
+- `tg`: 19 files
 - `sessions`: 10 files
 - `desktop`: 0 files (каталог удалён коммитом `0a28a2f`)
