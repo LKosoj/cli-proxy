@@ -269,6 +269,7 @@ class LocalFilesProvider:
         *,
         allow_binary: bool = False,
         max_file_size_bytes: Optional[int] = None,
+        head_bytes: Optional[int] = None,
     ) -> Dict[str, Any]:
         if not os.path.isfile(resolved_path):
             raise PathValidationError("file not found")
@@ -277,12 +278,12 @@ class LocalFilesProvider:
 
         limit = self._max_file_size_bytes if max_file_size_bytes is None else int(max_file_size_bytes)
         size = os.path.getsize(resolved_path)
-        if size > limit:
+        if head_bytes is None and size > limit:
             raise FileTypeError(f"file is too large: {size} bytes")
         if not allow_binary and self._is_binary(resolved_path):
             raise FileTypeError("binary files are not editable")
         with open(resolved_path, "rb") as f:
-            raw = f.read()
+            raw = f.read() if head_bytes is None else f.read(int(head_bytes))
         if not allow_binary:
             try:
                 raw.decode("utf-8", errors="strict")
@@ -642,6 +643,7 @@ class RemoteFilesProvider:
         *,
         allow_binary: bool = False,
         max_file_size_bytes: Optional[int] = None,
+        head_bytes: Optional[int] = None,
     ) -> Dict[str, Any]:
         resolved_path = self._validate_resolved_path(resolved_path)
         if not allow_binary and _is_binary_by_extension(resolved_path):
@@ -656,11 +658,12 @@ class RemoteFilesProvider:
         r = await self._exec(f"stat -c '%s' {q_path}")
         size = int((r.stdout or "0").strip())
         limit = self._max_file_size_bytes if max_file_size_bytes is None else int(max_file_size_bytes)
-        if size > limit:
+        if head_bytes is None and size > limit:
             raise FileTypeError(f"file is too large: {size} bytes")
 
         import base64
-        r = await self._exec(f"base64 {q_path}", timeout_sec=30)
+        read_cmd = f"base64 {q_path}" if head_bytes is None else f"head -c {int(head_bytes)} {q_path} | base64"
+        r = await self._exec(read_cmd, timeout_sec=30)
         if r.exit_code != 0:
             raise PathValidationError(f"failed to read file: {r.stderr}")
 
@@ -1026,6 +1029,7 @@ class SessionFilesService:
         allow_binary: bool = False,
         max_size_bytes: Optional[int] = None,
         protect_sensitive: bool = True,
+        head_bytes: Optional[int] = None,
     ) -> Dict[str, Any]:
         provider = self._provider(session_uid, user_id=int(user_id))
         root = getattr(provider, "root", None)
@@ -1040,6 +1044,7 @@ class SessionFilesService:
             path,
             allow_binary=allow_binary,
             max_file_size_bytes=max_size_bytes,
+            head_bytes=head_bytes,
         )
         logger.info(
             "session file download",

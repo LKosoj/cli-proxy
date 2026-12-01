@@ -401,6 +401,12 @@ class MessageProcessor:
                 await self.bot_app._send_message(context, text=t("msg.files.rename_failed", lang, e=e), **reply_kwargs)
                 return
             self.bot_app._stop_files_rename_wait(route_ui_chat_id, message_thread_id=route_thread_id)
+            current_dir = self.bot_app.ui_state.files_dir.get(ui_key)
+            if current_dir and os.path.abspath(current_dir) == source_path:
+                self.bot_app.ui_state.files_dir[ui_key] = target_path
+            pending_upload = self.bot_app.ui_state.files_pending_upload.get(ui_key)
+            if pending_upload and os.path.abspath(str(pending_upload.get("dir") or "")) == source_path:
+                pending_upload["dir"] = target_path
             await self.bot_app._send_message(
                 context,
                 text=t("msg.files.renamed", lang, name=os.path.basename(target_path)),

@@ -580,7 +580,9 @@
       "next": "▶️ 下一页",
       "delete_dir": "🗑 删除此文件夹",
       "confirm_yes": "✅ 是",
-      "save_here": "💾 保存到此处（2 分钟）"
+      "save_here": "💾 保存到此处（2 分钟）",
+      "download": "⬇️ 下载",
+      "rename_dir": "✏️ 重命名文件夹"
     },
     "orch_transition": {
       "apply": "✅ 传递下去",
@@ -880,7 +882,12 @@
       "upload_expired": "文件保存模式已过期。请再次点击保存按钮。",
       "upload_pending": "\n⏳ 等待文件：{remaining} 秒。",
       "upload_pending_other_dir": "\n⏳ 另一目录中等待文件上传：{remaining} 秒。",
-      "upload_timeout": "文件保存模式已重置：2 分钟内未发送文件。"
+      "upload_timeout": "文件保存模式已重置：2 分钟内未发送文件。",
+      "card": "📄 {name}\n大小：{size} KB",
+      "preview_binary": "二进制文件，无法预览。",
+      "preview_empty": "文件为空。",
+      "preview_truncated": "仅显示前 {kb} KB。",
+      "cannot_rename_root": "无法重命名根工作目录。"
     },
     "git": {
       "clone_done": "克隆已完成。",

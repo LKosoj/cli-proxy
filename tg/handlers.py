@@ -2379,7 +2379,7 @@ class BotHandlers:
             entries.append(entry)
         self.bot_app.ui_state.files_entries[ui_key] = entries
         page = max(0, self.bot_app.ui_state.files_page.get(ui_key, 0))
-        page_size = 6
+        page_size = 12
         start = page * page_size
         end = start + page_size
         page_entries = entries[start:end]
@@ -2403,12 +2403,6 @@ class BotHandlers:
                     InlineKeyboardButton(self.bot_app._short_label(label, 60), callback_data=open_cb),
                 ]
             )
-            rows.append(
-                [
-                    InlineKeyboardButton(t("btn.files.rename", lang), callback_data=f"file_rename:{idx}"),
-                    InlineKeyboardButton(t("btn.files.delete", lang), callback_data=f"file_del:{idx}"),
-                ]
-            )
         nav_row = []
         nav_row.append(InlineKeyboardButton(t("btn.files.up", lang), callback_data="file_nav:up"))
         if page > 0:
@@ -2418,7 +2412,8 @@ class BotHandlers:
         if nav_row:
             rows.append(nav_row)
         if current_rel_path not in ("", "."):
-            rows.append([InlineKeyboardButton(t("btn.files.delete_dir", lang), callback_data="file_del_current")])
+            rows.append([InlineKeyboardButton(t("btn.files.rename_dir", lang), callback_data="file_rename:cur"),
+                         InlineKeyboardButton(t("btn.files.delete_dir", lang), callback_data="file_del_current")])
         rows.append([InlineKeyboardButton(t("btn.files.save_here", lang), callback_data="file_save_here")])
         rows.append([InlineKeyboardButton(t("btn.session.back", lang), callback_data="sess_active"),
                      InlineKeyboardButton(t("btn.session.close_menu", lang), callback_data="file_nav:cancel")])

@@ -580,7 +580,9 @@
       "next": "▶️ Weiter",
       "delete_dir": "🗑 Diesen Ordner löschen",
       "confirm_yes": "✅ Ja",
-      "save_here": "💾 Hier speichern (2 Min.)"
+      "save_here": "💾 Hier speichern (2 Min.)",
+      "download": "⬇️ Herunterladen",
+      "rename_dir": "✏️ Ordner umbenennen"
     },
     "orch_transition": {
       "apply": "✅ Weiterleiten",
@@ -880,7 +882,12 @@
       "upload_expired": "Der Dateispeichermodus ist bereits abgelaufen. Drücken Sie erneut die Speicher-Schaltfläche.",
       "upload_pending": "\n⏳ Warten auf Datei: {remaining} Sek.",
       "upload_pending_other_dir": "\n⏳ Datei-Upload in einem anderen Verzeichnis ausstehend: {remaining} Sek.",
-      "upload_timeout": "Dateispeichermodus zurückgesetzt: innerhalb von 2 Minuten wurde keine Datei gesendet."
+      "upload_timeout": "Dateispeichermodus zurückgesetzt: innerhalb von 2 Minuten wurde keine Datei gesendet.",
+      "card": "📄 {name}\nGröße: {size} KB",
+      "preview_binary": "Binärdatei — keine Vorschau.",
+      "preview_empty": "Datei ist leer.",
+      "preview_truncated": "Die ersten {kb} KB werden angezeigt.",
+      "cannot_rename_root": "Das Stammarbeitsverzeichnis kann nicht umbenannt werden."
     },
     "git": {
       "clone_done": "Klonen abgeschlossen.",

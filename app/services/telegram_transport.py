@@ -486,7 +486,7 @@ class TelegramTransportService:
         for idx, chunk in enumerate(chunks):
             chunk_kwargs = dict(kwargs)
             chunk_kwargs["text"] = chunk
-            if idx > 0 and "reply_markup" in chunk_kwargs:
+            if idx < len(chunks) - 1 and "reply_markup" in chunk_kwargs:
                 chunk_kwargs.pop("reply_markup", None)
             last_message = await send_func(**chunk_kwargs)
         return last_message
@@ -507,7 +507,7 @@ class TelegramTransportService:
             chunk_kwargs["text"] = str(chunk_text or "")
             chunk_kwargs["entities"] = list(chunk_entities or [])
             chunk_kwargs.pop("parse_mode", None)
-            if idx > 0 and "reply_markup" in chunk_kwargs:
+            if idx < len(chunks) - 1 and "reply_markup" in chunk_kwargs:
                 chunk_kwargs.pop("reply_markup", None)
             last_message = await send_func(**chunk_kwargs)
         return last_message
