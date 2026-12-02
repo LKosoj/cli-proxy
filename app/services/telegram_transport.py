@@ -268,7 +268,7 @@ class TelegramTransportService:
         raw_text: str,
         md2: bool,
         prefer_rich: bool,
-        embed_buttons: bool,
+        button_position: str | None,
         route_log: dict,
         reason: Exception,
     ) -> object | None:
@@ -312,7 +312,7 @@ class TelegramTransportService:
                     fallback_kwargs,
                     fallback_route_log,
                     prefer_rich=prefer_rich,
-                    embed_buttons=embed_buttons,
+                    button_position=button_position,
                 )
                 if message is None:
                     logging.getLogger(__name__).warning(
@@ -512,12 +512,12 @@ class TelegramTransportService:
             last_message = await send_func(**chunk_kwargs)
         return last_message
 
-    async def _send_raw_rich_chunks(self, context, raw: str, base_kwargs: dict, route_log: dict, *, embed_buttons=False):
+    async def _send_raw_rich_chunks(self, context, raw: str, base_kwargs: dict, route_log: dict, *, button_position=None):
         if not is_rich_markdown_eligible(str(raw or "")):
             return None, None, ""
         payload = self._filter_payload_kwargs(base_kwargs, self._RICH_SEND_KEYS)
-        if embed_buttons:
-            payload.update(build_rich_message_payload(str(raw or ""), payload.get("reply_markup")))
+        if button_position:
+            payload.update(build_rich_message_payload(str(raw or ""), payload.get("reply_markup"), buttons_first=button_position == "top"))
         else:
             payload["rich_message"] = build_input_rich_message(str(raw or ""))
         if not is_rich_markdown_eligible(payload["rich_message"]["markdown"]):
@@ -561,7 +561,7 @@ class TelegramTransportService:
         route_log: dict,
         *,
         prefer_rich: bool = True,
-        embed_buttons: bool = False,
+        button_position: str | None = None,
     ):
         rich_exc = None
         if prefer_rich:
@@ -570,7 +570,7 @@ class TelegramTransportService:
                 raw,
                 base_kwargs,
                 route_log,
-                embed_buttons=embed_buttons,
+                button_position=button_position,
             )
             if message is not None:
                 return message, rich_exc, used_variant
@@ -651,7 +651,7 @@ class TelegramTransportService:
             current_kwargs = dict(kwargs or {})
             md2 = True
             prefer_rich = True
-            embed_buttons = False
+            button_position = None
             raw_text = None
             try:
                 # Never mutate caller kwargs across retries.
@@ -664,7 +664,7 @@ class TelegramTransportService:
                     return
                 md2 = bool(current_kwargs.pop("md2", True))
                 prefer_rich = bool(current_kwargs.pop("prefer_rich", True))
-                embed_buttons = bool(current_kwargs.pop("embed_buttons", False))
+                button_position = current_kwargs.pop("button_position", None)
                 raw_text = current_kwargs.get("text")
 
                 if "text" in current_kwargs and (raw_text is None or str(raw_text).strip() == ""):
@@ -701,7 +701,7 @@ class TelegramTransportService:
                     base_kwargs,
                     route_log,
                     prefer_rich=prefer_rich,
-                    embed_buttons=embed_buttons,
+                    button_position=button_position,
                 )
 
                 if message is None:
@@ -717,7 +717,7 @@ class TelegramTransportService:
                                 raw_text=raw,
                                 md2=md2,
                                 prefer_rich=prefer_rich,
-                                embed_buttons=embed_buttons,
+                                button_position=button_position,
                                 route_log=route_log,
                                 reason=last_exc,
                             )
@@ -758,7 +758,7 @@ class TelegramTransportService:
                         raw_text=str(raw_text or ""),
                         md2=md2,
                         prefer_rich=prefer_rich,
-                        embed_buttons=embed_buttons,
+                        button_position=button_position,
                         route_log=route_log,
                         reason=exc,
                     )
@@ -834,7 +834,7 @@ class TelegramTransportService:
         if ui_key is not None:
             self._remember_menu(ui_key, message_id, reply_markup)
 
-    async def send_menu(self, context, **kwargs):
+    async def send_menu(self, context, *, button_position="bottom", **kwargs):
         """Close the previous menu and send a new one in this chat/topic."""
         raw_context, resolved = self._prepare_send_kwargs(context, kwargs, operation="send_menu")
         if resolved is None:
@@ -852,7 +852,7 @@ class TelegramTransportService:
                         lang = resolve_language(ui_key.chat_id, None, getattr(self.bot_app, "config", None))
                         await self.edit_message_outcome(context, ui_key.chat_id, message_id, t("msg.session.menu_closed", lang))
                 self._remember_menu(ui_key, message_id, None)
-            message = await self.bot_app._send_message(context, embed_buttons=True, **resolved)
+            message = await self.bot_app._send_message(context, button_position=button_position, **resolved)
             if message is not None:
                 self._remember_menu(ui_key, message.message_id, resolved.get("reply_markup"))
             return message

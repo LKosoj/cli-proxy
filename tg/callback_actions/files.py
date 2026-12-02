@@ -162,7 +162,7 @@ class FileActionsMixin:
             [actions, [InlineKeyboardButton(t('btn.session.back', lang), callback_data="file_nav:refresh")]]
         )
         # Новое сообщение, а не правка: rich-правка ограничена 4090 символами, превью длиннее.
-        await self.bot_app._send_menu(context, text=text, reply_markup=keyboard, **ui_key.reply_kwargs())
+        await self.bot_app._send_menu(context, text=text, reply_markup=keyboard, button_position="top", **ui_key.reply_kwargs())
         return True
 
     async def _cb_file_download(self, *, data: str, chat_id: int, query, context) -> bool:

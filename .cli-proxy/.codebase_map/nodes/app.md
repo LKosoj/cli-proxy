@@ -94,6 +94,7 @@ Instruction node for `app` area.
 - project-maintainers
 
 ## Last reviewed
+- 2026-12-02 — в карточке файла Telegram все кнопки расположены перед содержимым файла.
 
 - 2026-12-01 — Добавлено подключение `acp` (`app/services/cli_backends/acp_backend.py`): постоянный процесс `agy acp` на сессию по Agent Client Protocol (JSON-RPC через stdio), закрытие после часа простоя, `session/new`/`session/load` по `resume_token`, модель и `thought_level` через `session/set_config_option` по `configOptions` агента (старый id `модель-уровень` делится, отказ агента и недоступное значение → предупреждение без падения хода, сброс возвращает исходное значение диалога), автоподтверждение разрешений, вопросы `elicitation/create` через колбэк, прерывание `session/cancel`; `lifecycle_service` после старта продолжает прерванные выключением ходы. Поле `tools.<cli>.acp_cmd` в `config_runtime`.
 - 2026-11-29 — `cli_session_history` показывает недавние диалоги Antigravity и подгружает сохранённые названия диалогов в меню Resume.

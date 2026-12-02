@@ -67,11 +67,11 @@ _MULTI_SELECT_FOOTER_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _AGY_SINGLE_SELECT_FOOTER_RE = re.compile(
-    r"^[ \t]*(↑/↓\s+Navigate\s*·(?:[^\n]*·)?\s*enter\s+Select(?:\s*·[^\n]*)?)[ \t]*$",
+    r"^[ \t]*(↑/↓\s+Navigate\s*·(?:[^\n]*·)?\s*enter\s+(?:Select|Submit(?:\s+All)?)(?:\s*·[^\n]*)?)[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 _AGY_MULTI_SELECT_FOOTER_RE = re.compile(
-    r"^[ \t]*(↑/↓\s+Navigate\s*·(?:[^\n]*·)?\s*space\s+Toggle\s*·(?:[^\n]*·)?\s*enter\s+Submit"
+    r"^[ \t]*(↑/↓\s+Navigate\s*·(?:[^\n]*·)?\s*space\s+Toggle\s*·(?:[^\n]*·)?\s*enter\s+Submit(?:\s+All)?"
     r"(?:\s*·[^\n]*)?)[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )

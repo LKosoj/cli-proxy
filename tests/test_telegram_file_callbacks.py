@@ -1,8 +1,11 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from app.security import SecurityFacade
 from app.services.session_files_service import SessionFilesService
+from app.services.state_repository import JsonStateRepository
+from app.services.telegram_transport import TelegramTransportService
 from app.services.telegram_ui_scope import TelegramUiKey
 from tg.callback_actions.files import FileActionsMixin
 
@@ -136,6 +139,27 @@ def test_file_card_shows_text_preview_with_actions(tmp_path):
     assert "````py\nprint('```')\n````" in menu["text"]
     rows = [[button.callback_data for button in row] for row in menu["reply_markup"].inline_keyboard]
     assert rows == [["file_dl:0", "file_rename:0", "file_del:0"], ["file_nav:refresh"]]
+
+
+def test_long_file_card_sends_all_buttons_before_preview(tmp_path):
+    async def run():
+        menu = await _open_card(tmp_path, "long.txt", b"line\n" * 4000)
+        app = SimpleNamespace(state_repository=JsonStateRepository(str(tmp_path / "state.sqlite3")))
+        service = TelegramTransportService(app)
+        app._send_message = service.send_message
+        post = AsyncMock(return_value=SimpleNamespace(message_id=11))
+        context = SimpleNamespace(bot=SimpleNamespace(_post=post, send_message=AsyncMock()))
+
+        await service.send_menu(context, **menu)
+
+        assert post.await_args.args == ("sendRichMessage",)
+        markdown = post.await_args.kwargs["data"]["rich_message"]["markdown"]
+        header, preview = markdown.split("```txt\n", 1)
+        assert preview.startswith("line\n")
+        for action in ("file_dl:0", "file_rename:0", "file_del:0", "file_nav:refresh"):
+            assert f'data="{action}"' in header
+
+    asyncio.run(run())
 
 
 def test_file_card_truncates_preview_to_20kb_without_breaking_utf8(tmp_path):
