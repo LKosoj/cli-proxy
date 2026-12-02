@@ -919,6 +919,7 @@ def test_agy_choice_questions_single_and_multi_select_parsing() -> None:
             False,
         ),
         ("Question 3/3: Last question?", "  ↑/↓ Navigate · ← Back · enter Select · esc Skip", False),
+        ("Question 3/3: Last question submit all?", "  ↑/↓ Navigate · ← Back · enter Submit All · esc Skip", False),
         (
             "Question 2/3: Future footer hints?",
             "  ↑/↓ Navigate · tab Review · ← Back · enter Select · esc Cancel",
@@ -927,6 +928,11 @@ def test_agy_choice_questions_single_and_multi_select_parsing() -> None:
         (
             "Question 2/3: Select multiple?",
             "  ↑/↓ Navigate · ← Back · → Next · space Toggle · enter Submit · esc Skip",
+            True,
+        ),
+        (
+            "Question 3/3: Last multi-select submit all?",
+            "  ↑/↓ Navigate · ← Back · space Toggle · enter Submit All · esc Skip",
             True,
         ),
         (

@@ -34,7 +34,7 @@ def build_input_rich_message(
     return payload
 
 
-def build_rich_message_payload(markdown: str, reply_markup=None) -> dict[str, object]:
+def build_rich_message_payload(markdown: str, reply_markup=None, *, buttons_first: bool = False) -> dict[str, object]:
     """Embed callback/URL buttons; retain other Telegram keyboard types."""
     if not isinstance(reply_markup, InlineKeyboardMarkup) or any(
         set(button.to_dict()) - {"text", "callback_data", "url", "style"}
@@ -59,7 +59,8 @@ def build_rich_message_payload(markdown: str, reply_markup=None) -> dict[str, ob
                 attributes += f' style="{escape(style, quote=True)}"'
             buttons.append(f'<tg-button {attributes}>{escape(button.text)}</tg-button>')
         rows.append("<tg-button-row>" + "".join(buttons) + "</tg-button-row>")
-    content = markdown + "\n\n" + "\n\n".join(rows)
+    buttons_markdown = "\n\n".join(rows)
+    content = "\n\n".join((buttons_markdown, markdown) if buttons_first else (markdown, buttons_markdown))
     return {
         "rich_message": build_input_rich_message(content, skip_entity_detection=True),
         "reply_markup": None,
