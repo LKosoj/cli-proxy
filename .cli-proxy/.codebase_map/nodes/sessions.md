@@ -73,6 +73,7 @@ Instruction node for `sessions` area.
 
 ## Last reviewed
 
+- 2026-12-05 — Распознавание меню выбора, мультивыбора и сверки ответов Claude в `SessionRunService` игнорирует хвостовую строку горячих клавиш `Esc to cancel · ...` под футером.
 - 2026-12-01 — `SessionRunService` для backend `acp` передаёт колбэк вопросов (карточки Telegram через `_send_ask_question`), отмечает активный ход в `JsonStateRepository` (`_acp_active_turns`) и после перезапуска один раз отправляет «продолжи» (`recover_acp_turns`).
 - 2026-11-27 — Исправлено распознавание серии вопросов `agy` (`Question N/M`, `← Back` / `→ Next` в футере, пустые строки вокруг вариантов и вопроса) в `SessionRunService`, а также восстановлена фильтрация цитат `> 1.` и примеров меню над строкой ввода.
 - 2026-11-26 — Добавлено распознавание вопросов `agy` (одиночный, множественный выбор и `Write-in...`) в `SessionRunService`.

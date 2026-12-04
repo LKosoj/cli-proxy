@@ -119,8 +119,24 @@ def _is_choice_submit_footer(line: str) -> bool:
     )
 
 
+def _is_choice_trailing_hint(line: str) -> bool:
+    """Строка горячих клавиш под футером меню выбора Claude."""
+
+    lowered = line.strip().lower()
+    return lowered == "esc to cancel" or lowered.startswith(("esc to cancel ·", "esc to cancel •"))
+
+
+def _strip_choice_trailing_hints(lines: List[str]) -> List[str]:
+    trimmed = list(lines)
+    while trimmed and _is_choice_trailing_hint(trimmed[-1]):
+        trimmed.pop()
+        while trimmed and not trimmed[-1].strip():
+            trimmed.pop()
+    return trimmed
+
+
 def _answer_confirm_lines(text: str) -> List[str]:
-    lines = text.strip().splitlines()
+    lines = _strip_choice_trailing_hints(text.strip().splitlines())
     if lines and lines[-1].strip().lower() == "enter y/n:":
         lines.pop()
         if lines and lines[-1].strip().lower() == "answer y or n.":
@@ -597,7 +613,7 @@ class SessionRunService:
         # отличают курсор выбора или чекбоксы.
         if _CHOICE_CURSOR_RE.search(text):
             return True
-        lines = [line for line in text.strip().splitlines() if line.strip()]
+        lines = _strip_choice_trailing_hints([line for line in text.strip().splitlines() if line.strip()])
         return bool(
             (lines and _is_choice_submit_footer(lines[-1]))
             or any(_is_agy_choice_footer(line) for line in lines[-3:])
@@ -629,7 +645,8 @@ class SessionRunService:
 
     @staticmethod
     def _tmux_multi_select_footer(text: str) -> str:
-        match = _MULTI_SELECT_FOOTER_RE.search(text)
+        trimmed = "\n".join(_strip_choice_trailing_hints(str(text or "").strip().splitlines()))
+        match = _MULTI_SELECT_FOOTER_RE.search(trimmed)
         if match:
             return " ".join(match.group(1).split())
         agy_match = _AGY_MULTI_SELECT_FOOTER_RE.search(text)
