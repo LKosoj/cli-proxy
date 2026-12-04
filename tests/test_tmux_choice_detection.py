@@ -416,3 +416,43 @@ def test_old_menu_footer_does_not_override_new_cursor_menu() -> None:
 def test_menu_example_above_cli_input_prompt_is_not_waiting_for_choice() -> None:
     text = "Пример:\n1. Да\n2. Нет\nSelect with numbers [1-2]. Then Enter to submit:\n\n› Ask Codex to do anything"
     assert not SessionRunService._is_cli_choice_question(text)
+
+
+def test_claude_choice_prompt_with_trailing_esc_hint_line_is_recognized() -> None:
+    text = (
+        "ode can't follow the directory changes in this command, so it can't tell what that would remove\n"
+        "Do you want to proceed?\n"
+        "1. Yes\n"
+        "2. No\n"
+        "Select with numbers [1-2]. Then Enter to submit or Escape to cancel:\n"
+        "Esc to cancel · ctrl+x ctrl+k twice to stop background agents · ctrl+x r to report unwanted prompt"
+    )
+    assert SessionRunService._is_cli_choice_question(text) is True
+    assert SessionRunService._parse_cli_choice_question(text) == (
+        "ode can't follow the directory changes in this command, so it can't tell what that would remove\n"
+        "Do you want to proceed?",
+        ["1. Yes", "2. No"],
+    )
+
+
+def test_claude_multi_select_and_confirm_with_trailing_esc_hint_are_recognized() -> None:
+    multi = (
+        "Choose features\n"
+        "1. Alpha\n"
+        "2. Beta\n"
+        "Select with numbers [1-2] (comma- or space-separated for several). Then Enter to submit or Escape to cancel:\n"
+        "Esc to cancel · ctrl+x r to report unwanted prompt"
+    )
+    assert SessionRunService._is_cli_choice_question(multi) is True
+    assert SessionRunService._tmux_multi_select_footer(multi) == (
+        "Select with numbers [1-2] (comma- or space-separated for several). Then Enter to submit or Escape to cancel:"
+    )
+
+    confirm = (
+        "Review your answers\n"
+        "y. Submit answers\n"
+        "n. Cancel\n"
+        "Enter y/n:\n"
+        "Esc to cancel · ctrl+x r to report unwanted prompt"
+    )
+    assert SessionRunService._is_cli_choice_question(confirm) is True
