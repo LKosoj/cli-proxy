@@ -4,6 +4,8 @@ from html import escape
 
 from telegram import InlineKeyboardMarkup
 
+from tg.markdown import normalize_local_path_links
+
 
 RICH_MARKDOWN_CHAR_LIMIT = 32768
 
@@ -26,7 +28,7 @@ def build_input_rich_message(
     skip_entity_detection: bool | None = None,
     is_rtl: bool | None = None,
 ) -> dict[str, object]:
-    payload: dict[str, object] = {"markdown": markdown}
+    payload: dict[str, object] = {"markdown": normalize_local_path_links(markdown)}
     if skip_entity_detection is not None:
         payload["skip_entity_detection"] = bool(skip_entity_detection)
     if is_rtl is not None:

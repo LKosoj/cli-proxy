@@ -80,6 +80,7 @@ Instruction node for `tg` area.
 - project-maintainers
 
 ## Last reviewed
+- 2026-12-05 — `normalize_local_path_links` (`tg/markdown.py`) раскрывает ссылки `file:///...` и `/...` в видимый путь; `build_input_rich_message` (`tg/rich.py`) применяет эту нормализацию и для Rich Messages.
 - 2026-12-02 — в карточке файла Telegram все кнопки расположены перед содержимым файла.
 - 2026-12-01 — `_cb_ask` сначала передаёт выбранный вариант в `acp_backend.resolve_question`.
 - 2026-11-26 — Добавлены команда `/model`, кнопка «🧠 Модель» в меню сессии и Rich Edit обработчик `sess_model:` для выбора модели и уровня рассуждений.

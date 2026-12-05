@@ -10,7 +10,12 @@ from config import AppConfig, DefaultsConfig, MCPConfig, TelegramConfig, ToolCon
 from bot import BotApp
 from app.services.rich_draft_coordinator import RichDraftCoordinator
 from app.services.telegram_transport import TelegramEditOutcome, TelegramTransportContext
-from tg.markdown import escape_markdown_v2_all, to_markdown_v2
+from tg.markdown import (
+    escape_markdown_v2_all,
+    normalize_local_path_links,
+    to_markdown_v2,
+    to_telegram_entities,
+)
 from tg.rich import RICH_MARKDOWN_CHAR_LIMIT
 
 
@@ -864,6 +869,54 @@ def test_to_markdown_v2_rewrites_local_workspace_links() -> None:
     plain = out.replace("\\", "")
     assert "run_command.py#L48" in plain
     assert "/srv/git_projects/cli-proxy/agent/plugins/run_command.py#L48" in plain
+
+
+def test_normalize_local_path_links_handles_file_urls_and_keeps_web_links() -> None:
+    raw = (
+        "сводный лист лежит здесь: [contact_sheet.png](file:///srv/my%20dir/contact_sheet.png), "
+        "[`a.png`](file://localhost/srv/a.png#L2), "
+        "[/srv/b.png](file:///srv/b.png), "
+        "[web](https://example.com/x), "
+        "[proto](//example.com/y)"
+    )
+    out = normalize_local_path_links(raw)
+    assert "`contact_sheet.png` (/srv/my dir/contact_sheet.png)" in out
+    assert "`a.png` (/srv/a.png#L2)" in out
+    assert "`/srv/b.png`" in out
+    assert "(/srv/b.png)" not in out
+    assert "[web](https://example.com/x)" in out
+    assert "[proto](//example.com/y)" in out
+
+    plain, entities = to_telegram_entities("файл: [contact_sheet.png](file:///srv/out/contact_sheet.png)")
+    assert plain == "файл: contact_sheet.png (/srv/out/contact_sheet.png)"
+    assert all(entity.type != "text_link" for entity in entities)
+
+
+def test_send_rich_message_and_draft_expand_file_urls(tmp_path) -> None:
+    async def _run():
+        app = _build_transport_test_app(tmp_path)
+        raw_calls = []
+
+        async def _post(endpoint, data=None, **_kwargs):
+            raw_calls.append({"endpoint": endpoint, "data": dict(data or {})})
+            return types.SimpleNamespace(message_id=1)
+
+        async def _send_message(**_kwargs):
+            raise AssertionError("fallback send_message should not be called")
+
+        ctx = types.SimpleNamespace(bot=types.SimpleNamespace(send_message=_send_message, _post=_post))
+        text = "сводный лист лежит здесь: [contact_sheet.png](file:///srv/out/contact_sheet.png)"
+
+        await app._send_message(ctx, chat_id=1, text=text, md2=True)
+        await app._send_rich_message_draft(ctx, chat_id=1, draft_id=7, rich_message={"markdown": text})
+
+        expected = "сводный лист лежит здесь: `contact_sheet.png` (/srv/out/contact_sheet.png)"
+        assert raw_calls[0]["endpoint"] == "sendRichMessage"
+        assert raw_calls[0]["data"]["rich_message"] == {"markdown": expected}
+        assert raw_calls[1]["endpoint"] == "sendRichMessageDraft"
+        assert raw_calls[1]["data"]["rich_message"] == {"markdown": expected}
+
+    asyncio.run(_run())
 
 
 def test_to_markdown_v2_keeps_plain_underscores_literal() -> None:
