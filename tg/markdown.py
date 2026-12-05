@@ -2,32 +2,47 @@ from __future__ import annotations
 
 import re
 from typing import Iterable
+from urllib.parse import unquote
 
 from telegram import MessageEntity as TelegramMessageEntity
 
 
 _MDV2_SPECIALS = r"_*[]()~`>#+-=|{}.!\\"
 _MDV2_RE = re.compile(r"([_*\[\]()~`>#+\-=|{}.!\\])")
-_LOCAL_PATH_LINK_RE = re.compile(r"\[([^\]\n]+)\]\((/[^)\n]+)\)")
+_LOCAL_PATH_LINK_RE = re.compile(
+    r"\[([^\]\n]+)\]\(((?:file://(?:localhost)?/|/(?!/))[^)\n]+)\)"
+)
 
 
-def _normalize_local_path_links(text: str) -> str:
+def normalize_local_path_links(text: str) -> str:
     """
-    Convert local workspace markdown links to plain inline code form.
+    Convert local workspace markdown links (`/...` and `file:///...`) to plain
+    inline code + visible path form.
 
-    Telegram MarkdownV2 often rejects links with local paths like `/srv/...`.
-    We keep content readable instead of sending a broken entity.
+    Telegram MarkdownV2 and Rich Messages hide or reject local paths and
+    `file://` URLs, leaving only the link label visible to the user.
     """
     s = str(text or "")
 
     def _replace(match: re.Match) -> str:
         label = str(match.group(1) or "").strip()
-        path = str(match.group(2) or "").strip()
-        if not label:
+        if len(label) >= 2 and label.startswith("`") and label.endswith("`") and "`" not in label[1:-1]:
+            label = label[1:-1].strip()
+        raw_target = str(match.group(2) or "").strip()
+        if raw_target.startswith("file://localhost/"):
+            path = unquote(raw_target[len("file://localhost"):])
+        elif raw_target.startswith("file:///"):
+            path = unquote(raw_target[len("file://"):])
+        else:
+            path = raw_target
+        if not label or label == path:
             return f"`{path}`"
         return f"`{label}` ({path})"
 
     return _LOCAL_PATH_LINK_RE.sub(_replace, s)
+
+
+_normalize_local_path_links = normalize_local_path_links
 
 
 def escape_markdown_v2_all(text: str) -> str:

@@ -14,6 +14,24 @@ def test_build_input_rich_message_preserves_raw_markdown():
     assert payload == {"markdown": markdown}
 
 
+def test_build_input_rich_message_expands_local_file_links():
+    markdown = (
+        "сводный лист лежит здесь: "
+        "[contact_sheet.png](file:///srv/work/contact_sheet.png) и "
+        "[notes.md](/srv/work/notes.md#L10-L20)"
+    )
+
+    payload = build_input_rich_message(markdown)
+
+    assert payload == {
+        "markdown": (
+            "сводный лист лежит здесь: "
+            "`contact_sheet.png` (/srv/work/contact_sheet.png) и "
+            "`notes.md` (/srv/work/notes.md#L10-L20)"
+        )
+    }
+
+
 def test_build_input_rich_message_includes_optional_fields():
     payload = build_input_rich_message(
         "# title",

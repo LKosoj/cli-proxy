@@ -13,6 +13,7 @@ from sessions.conversation_scope import ConversationScope
 from app.services.telegram_ui_scope import TelegramUiKey
 from tg.markdown import (
     escape_markdown_v2_all,
+    normalize_local_path_links,
     split_telegram_entities,
     to_telegram_entities,
 )
@@ -871,7 +872,10 @@ class TelegramTransportService:
             if payload.get("chat_id") is None:
                 return False
             payload["draft_id"] = int(draft_id)
-            payload["rich_message"] = dict(rich_message or {})
+            rich_payload = dict(rich_message or {})
+            if isinstance(rich_payload.get("markdown"), str):
+                rich_payload["markdown"] = normalize_local_path_links(rich_payload["markdown"])
+            payload["rich_message"] = rich_payload
             result = await self._call_raw_bot_api(
                 context,
                 endpoint="sendRichMessageDraft",
