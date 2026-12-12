@@ -7,6 +7,8 @@
 
 import asyncio
 
+import pytest
+
 from config import AppConfig, DefaultsConfig, MCPConfig, TelegramConfig, ToolConfig
 from session import Session, session_runtime_uid
 
@@ -30,6 +32,9 @@ class _FakeProc:
         self.stdout = _FakeStream(stdout_chunks)
         self.stderr = _FakeStream([])
 
+    async def communicate(self):
+        return b"", b""
+
     async def wait(self) -> int:
         await asyncio.sleep(0)
         self.returncode = 0
@@ -48,6 +53,28 @@ def _session(tmp_path, *, name: str) -> Session:
         path=str(tmp_path / "config.yaml"),
     )
     return Session(id="s1", tool=tool, workdir=str(tmp_path), idle_timeout_sec=10, config=cfg)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["codex", "grok", "agy", "claude", "kimi", "gemini", "qwen", "custom"])
+@pytest.mark.parametrize("group", [None, "team-test"])
+async def test_headless_process_group(monkeypatch, tmp_path, name, group):
+    if group:
+        monkeypatch.setenv("CLI_PROXY_WORKGROUP", group)
+    else:
+        monkeypatch.delenv("CLI_PROXY_WORKGROUP", raising=False)
+    session = _session(tmp_path, name=name)
+    groups = []
+
+    async def fake_exec(*args, **kwargs):
+        if name == "claude" and group:
+            assert "sg team-test -c" in args[-1]
+        groups.append(kwargs.get("group"))
+        return _FakeProc([])
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    await session._run_headless("hi")
+    assert groups and set(groups) == {group}
 
 
 def test_headless_spawn_exports_session_uid(monkeypatch, tmp_path):
@@ -93,6 +120,7 @@ def test_headless_claude_su_command_carries_session_uid(monkeypatch, tmp_path):
 
 
 def test_interactive_spawn_exports_session_uid(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLI_PROXY_WORKGROUP", "team-test")
     import session as session_module
 
     session = _session(tmp_path, name="kimi")
@@ -110,6 +138,8 @@ def test_interactive_spawn_exports_session_uid(monkeypatch, tmp_path):
     monkeypatch.setattr(session_module.pexpect, "spawn", _FakeChild)
     session._ensure_child()
 
+    assert captured["args"][0] == "setpriv"
+    assert captured["args"][1] == ["--regid=team-test", "--keep-groups", "kimi"]
     assert captured["env"]["CLI_PROXY_SESSION_UID"] == session_runtime_uid(session)
     assert captured["env"]["CLI_PROXY_SESSION_UID"] == "desktop:s1"
 

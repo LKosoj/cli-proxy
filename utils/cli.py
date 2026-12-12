@@ -2,9 +2,20 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from typing import List, Optional, Tuple
 
+from config import cli_workgroup
 from utils.text import strip_ansi
+
+
+def with_cli_group(command: List[str], user: Optional[str] = None) -> List[str]:
+    group = cli_workgroup()
+    if not group:
+        return command
+    if user and user != "root":
+        return ["sg", group, "-c", "exec " + shlex.join(command)]
+    return ["setpriv", f"--regid={group}", "--keep-groups", *command]
 
 
 def build_command(

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from app.services.cli_json_stream import CliJsonStreamEvent, _tool_label, _tool_result_text
+from config import cli_workgroup
 from modes.sdk.runtime.json_normalizer import loads_safe
 
 logger = logging.getLogger(__name__)
@@ -115,6 +116,7 @@ class AcpConnection:
         try:
             self.proc = await asyncio.create_subprocess_exec(
                 *self.cmd,
+                group=cli_workgroup(),
                 cwd=self.cwd,
                 env=self.env,
                 stdin=asyncio.subprocess.PIPE,

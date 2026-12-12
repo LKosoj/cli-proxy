@@ -1,11 +1,16 @@
 import dataclasses
 import logging
+import os
 from typing import Any, Dict, List, Optional, Union
 
 from app.services.dotenv_loader import load_dotenv_near
 
 
 logger = logging.getLogger(__name__)
+
+
+def cli_workgroup() -> Optional[str]:
+    return os.getenv("CLI_PROXY_WORKGROUP", "").strip() or None
 
 
 @dataclasses.dataclass

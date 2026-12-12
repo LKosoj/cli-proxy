@@ -65,6 +65,21 @@ async def _turn(tmp_path, prompt, *, key="s1", resume_token="", ask=None, events
 
 
 @pytest.mark.asyncio
+async def test_acp_process_group(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLI_PROXY_WORKGROUP", "team-test")
+    spawn = asyncio.create_subprocess_exec
+    groups = []
+
+    async def capture_group(*args, **kwargs):
+        groups.append(kwargs.pop("group", None))
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture_group)
+    await _turn(tmp_path, "hello")
+    assert groups == ["team-test"]
+
+
+@pytest.mark.asyncio
 async def test_new_session_streams_text_and_auto_allows_permission(tmp_path) -> None:
     events = []
 

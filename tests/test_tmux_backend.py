@@ -4793,11 +4793,12 @@ async def test_tmux_backend_preserves_busy_existing_session_when_prompt_is_not_r
 
 
 def test_root_tmux_runtime_uses_workgroup(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLI_PROXY_WORKGROUP", "team-test")
     paths = tmux_backend_module.tmux_runtime_paths(_session(tmp_path))
     runtime = Path(paths["runtime_dir"])
     runtime.mkdir(parents=True)
     calls = []
-    monkeypatch.setattr("grp.getgrnam", lambda name: SimpleNamespace(gr_gid=1234))
+    monkeypatch.setattr("grp.getgrnam", lambda name: {"team-test": SimpleNamespace(gr_gid=1234)}[name])
     monkeypatch.setattr(os, "chown", lambda path, uid, gid: calls.append((path, uid, gid)))
     tmux_backend_module._ensure_shared_runtime_permissions(paths, user="root")
     for directory in (runtime.parent.parent, runtime.parent, runtime):
@@ -4808,6 +4809,13 @@ def test_root_tmux_runtime_uses_workgroup(tmp_path, monkeypatch):
     TmuxExecutionBackend._write_last_request(paths, {})
     for key in ("pane_log", "state_path", "last_request_path"):
         assert stat.S_IMODE(os.stat(paths[key]).st_mode) == 0o660
+
+    monkeypatch.delenv("CLI_PROXY_WORKGROUP")
+    calls.clear()
+    tmux_backend_module._ensure_shared_runtime_permissions(paths, user="root")
+    assert (runtime, 0, 0) in calls
+    assert stat.S_IMODE(runtime.stat().st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(paths["pane_log"]).st_mode) == 0o600
 
 
 @pytest.mark.asyncio

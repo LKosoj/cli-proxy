@@ -30,7 +30,7 @@ from app.services.tool_availability import available_tools, is_tool_available
 from app.services.ssh_skill_generator import generate_ssh_skill_text
 from app.services.state_repository import get_state_repository
 from app.services.session_tick_history_store import append_session_tick
-from config import AppConfig, ToolConfig, save_config
+from config import AppConfig, ToolConfig, cli_workgroup, save_config
 from modes.sdk.runtime.cli_contracts import parse_bundle_for_response_format
 from sessions.conversation_scope import ConversationScope, DesktopScope
 from sessions.queue_item import normalize_queue_item_payload
@@ -46,6 +46,7 @@ from utils.cli import (
     detect_prompt_regex,
     detect_resume_regex,
     resolve_env_value,
+    with_cli_group,
 )
 from utils.paths import legacy_sandbox_session_dir, sandbox_session_dir
 from utils.text import extract_tick_tokens, is_time_only_text, strip_ansi
@@ -1276,7 +1277,7 @@ class Session:
             runtime_uid = session_runtime_uid(self)
             if runtime_uid:
                 unset_nested += f"CLI_PROXY_SESSION_UID={shlex.quote(runtime_uid)} "
-            full_cmd = cd_cmd + unset_nested + " ".join(shlex.quote(str(x)) for x in cmd)
+            full_cmd = cd_cmd + unset_nested + shlex.join(with_cli_group(cmd, run_as_user))
             cmd = ["su", "-", run_as_user, "-c", full_cmd]
 
         _log.info("START cmd=%s use_stdin=%s cwd=%s run_as=%s", cmd, use_stdin, self.workdir, run_as_user)
@@ -1316,6 +1317,7 @@ class Session:
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
+            group=cli_workgroup(),
             cwd=self.workdir,
             env=env,
             stdin=asyncio.subprocess.PIPE if use_stdin else subprocess.DEVNULL,
@@ -1927,9 +1929,11 @@ class Session:
             full_cmd = (
                 f"cd {shlex.quote(self.workdir)} && "
                 + env_prefix
-                + " ".join(shlex.quote(str(x)) for x in cmd_template)
+                + shlex.join(with_cli_group(cmd_template, "claude-bot"))
             )
             cmd_template = ["su", "-", "claude-bot", "-c", full_cmd]
+        else:
+            cmd_template = with_cli_group(cmd_template)
 
         env = os.environ.copy()
         interactive_runtime_uid = session_runtime_uid(self)
@@ -2438,6 +2442,7 @@ class Session:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
+                group=cli_workgroup(),
                 cwd=self.workdir,
                 env=env,
                 stdout=asyncio.subprocess.PIPE,
@@ -3444,7 +3449,7 @@ class SessionManager:
 
 
 def run_tool_help(tool: ToolConfig, workdir: str, idle_timeout_sec: int, lang: str = "ru") -> str:
-    cmd_template = tool.interactive_cmd or tool.cmd
+    cmd_template = with_cli_group(tool.interactive_cmd or tool.cmd)
     env = os.environ.copy()
     if tool.env:
         for k, v in tool.env.items():

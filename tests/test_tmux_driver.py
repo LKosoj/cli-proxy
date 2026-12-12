@@ -89,6 +89,7 @@ def test_wrap_user_command_uses_su_without_losing_argv_boundaries() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cli", ["codex", "grok", "agy"])
 async def test_root_tmux_sets_workgroup_for_server_and_pane(cli, monkeypatch):
+    monkeypatch.setenv("CLI_PROXY_WORKGROUP", "team-test")
     driver = TmuxDriver(user="root")
     calls = []
 
@@ -97,9 +98,43 @@ async def test_root_tmux_sets_workgroup_for_server_and_pane(cli, monkeypatch):
 
     monkeypatch.setattr(driver, "run", run)
     await driver.new_session("sess", workdir="/work", command=[cli, "two words"])
-    prefix = ("setpriv", "--regid=cli-proxy-workgroup", "--keep-groups")
+    prefix = ("setpriv", "--regid=team-test", "--keep-groups")
     assert driver.command("list-sessions")[-1] == " ".join((*prefix, "tmux", "list-sessions"))
     assert calls[0][-5:] == (*prefix, cli, "two words")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user", [None, "claude-bot"])
+async def test_tmux_workgroup_without_root_user(monkeypatch, user):
+    monkeypatch.setenv("CLI_PROXY_WORKGROUP", "team-test")
+    driver = TmuxDriver(user=user)
+    calls = []
+
+    async def run(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(driver, "run", run)
+    await driver.new_session("sess", workdir="/work", command=["custom", "two words"])
+    assert "team-test" in " ".join(driver.command("list-sessions"))
+    if user:
+        assert calls[0][-4:] == ("sg", "team-test", "-c", "exec custom 'two words'")
+    else:
+        assert calls[0][-5:] == ("setpriv", "--regid=team-test", "--keep-groups", "custom", "two words")
+
+
+@pytest.mark.asyncio
+async def test_root_tmux_without_workgroup(monkeypatch):
+    monkeypatch.delenv("CLI_PROXY_WORKGROUP", raising=False)
+    driver = TmuxDriver(user="root")
+    calls = []
+
+    async def run(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(driver, "run", run)
+    await driver.new_session("sess", workdir="/work", command=["codex"])
+    assert driver.command("list-sessions")[-1] == "tmux list-sessions"
+    assert calls[0][-3:] == ("-c", "/work", "codex")
 
 
 def test_write_prompt_temp_uses_user_only_permissions(tmp_path) -> None:

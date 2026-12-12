@@ -14,9 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
-
-WORKGROUP = "cli-proxy-workgroup"
-_ROOT_PREFIX = ("setpriv", f"--regid={WORKGROUP}", "--keep-groups")
+from config import cli_workgroup
+from utils.cli import with_cli_group
 
 
 class TmuxDriverError(RuntimeError):
@@ -31,26 +30,25 @@ class TmuxCommandResult:
 
 
 def wrap_user_command(argv: list[str], *, user: Optional[str] = None) -> list[str]:
+    argv = with_cli_group(argv, user)
     if not user:
-        return list(argv)
-    if user == "root":
-        argv = [*_ROOT_PREFIX, *argv]
+        return argv
     return ["su", "-", user, "-c", shlex.join(argv)]
 
 
 def resolve_user_identity(user: Optional[str]) -> tuple[int, int] | None:
     name = str(user or "").strip()
-    if not name:
+    if not name and not cli_workgroup():
         return None
     try:
-        record = pwd.getpwnam(name)
+        record = pwd.getpwnam(name) if name else pwd.getpwuid(os.geteuid())
     except KeyError as exc:
         raise TmuxDriverError(f"tmux user not found: {name}") from exc
-    if name == "root":
+    if group := cli_workgroup():
         try:
-            return record.pw_uid, grp.getgrnam(WORKGROUP).gr_gid
+            return record.pw_uid, grp.getgrnam(group).gr_gid
         except KeyError as exc:
-            raise TmuxDriverError(f"tmux group not found: {WORKGROUP}") from exc
+            raise TmuxDriverError(f"tmux group not found: {group}") from exc
     return int(record.pw_uid), int(record.pw_gid)
 
 
@@ -139,9 +137,6 @@ class TmuxDriver:
         env_args: list[str] = []
         for key, value in (env or {}).items():
             env_args.extend(["-e", f"{key}={value}"])
-        # Уже работающий сервер tmux запускает панели со своей прежней группой.
-        if self.user == "root":
-            command = [*_ROOT_PREFIX, *command]
         await self.run(
             "new-session",
             "-d",
@@ -154,7 +149,8 @@ class TmuxDriver:
             *env_args,
             "-c",
             str(workdir),
-            *[str(part) for part in command],
+            # Уже работающий сервер tmux запускает панели со своей прежней группой.
+            *with_cli_group([str(part) for part in command], self.user),
         )
 
     async def pipe_pane(self, pane_target: str, log_path: str) -> None:

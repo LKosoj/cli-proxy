@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from app.services.assistant_preview_service import assistant_preview_enabled
 from app.services.logging_service import build_session_log_context
+from config import cli_workgroup
 from session import session_runtime_uid
 from utils.cli import resolve_env_value
 from utils.text import is_time_only_text, strip_ansi
@@ -659,22 +660,20 @@ def _chown_chmod_for_user(path: Path, *, uid: int, gid: int, mode: int) -> None:
         raise TmuxDriverError(f"failed to prepare tmux path permissions for {path}: {exc}") from exc
 
 
-def _ensure_shared_runtime_permissions(paths: dict[str, str], *, user: str) -> None:
+def _ensure_shared_runtime_permissions(paths: dict[str, str], *, user: Optional[str]) -> None:
     identity = resolve_user_identity(user)
     if identity is None:
         return
     uid, gid = identity
+    shared = cli_workgroup() is not None
     runtime_dir = Path(paths["runtime_dir"])
     _chmod_or_ignore(runtime_dir.parent.parent.parent, stat.S_IXGRP | stat.S_IXOTH)
     for current in (runtime_dir.parent.parent, runtime_dir.parent, runtime_dir):
         current.mkdir(parents=True, exist_ok=True)
-        # Общие родители сессий root и Claude должны сохранять наследование группы.
-        if user != "root" and current != runtime_dir and stat.S_IMODE(current.stat().st_mode) == 0o2770:
-            continue
-        _chown_chmod_for_user(current, uid=uid, gid=gid, mode=0o2770 if user == "root" else 0o700)
+        _chown_chmod_for_user(current, uid=uid, gid=gid, mode=0o2770 if shared else 0o700)
     pane_log = Path(paths["pane_log"])
     pane_log.touch(exist_ok=True)
-    _chown_chmod_for_user(pane_log, uid=uid, gid=gid, mode=0o660 if user == "root" else 0o600)
+    _chown_chmod_for_user(pane_log, uid=uid, gid=gid, mode=0o660 if shared else 0o600)
 
 
 def _ensure_private_runtime_permissions(paths: dict[str, str]) -> None:
@@ -1048,8 +1047,9 @@ class TmuxExecutionBackend:
     async def _ensure_started(self, session: Any, paths: dict[str, str], *, force_fresh: bool = False) -> bool:
         driver = self._driver(session)
         Path(paths["runtime_dir"]).mkdir(parents=True, exist_ok=True)
-        if getattr(driver, "user", None):
-            _ensure_shared_runtime_permissions(paths, user=str(driver.user))
+        user = getattr(driver, "user", None)
+        if user or cli_workgroup():
+            _ensure_shared_runtime_permissions(paths, user=user)
         else:
             _ensure_private_runtime_permissions(paths)
         state = self._read_state(paths)
