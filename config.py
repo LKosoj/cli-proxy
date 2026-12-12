@@ -233,7 +233,7 @@ class SchedulerConfig:
     tick_interval_sec: int = 60
     max_concurrent_jobs: int = 1
     job_timeout_sec: int = 3600
-    misfire_grace_sec: int = 30
+    misfire_grace_sec: int = 60
 
 
 @dataclasses.dataclass

@@ -160,3 +160,21 @@ async def test_mode_completion_drains_queued_images_through_normal_mode_analysis
     assert "описание изображения" in mode.handle_input.await_args.args[0].text
     service.start_prompt_task.assert_not_called()
     assert [item["text"] for item in session.queue] == ["следующий запрос"]
+
+
+@pytest.mark.asyncio
+async def test_queue_continues_after_mode_image_analysis_fails():
+    mode = SimpleNamespace(handle_input=AsyncMock())
+    app, session, service, _ui = _setup(
+        ("image", {"image_paths": ["/tmp/in.png"]}), ("next", {}), active_mode="test", mode=mode,
+    )
+    router = app.mode_input_router
+    router._run_mode_image_analysis = AsyncMock(side_effect=RuntimeError("image failed"))
+    router._send_image_analysis_error = AsyncMock()
+    router._queue_busy_mode_image_input = AsyncMock(return_value=False)
+    mode.handle_input.return_value = None
+    await _begin(app, session, service)
+    router._send_image_analysis_error.assert_awaited_once()
+    assert mode.handle_input.await_count == 1
+    assert mode.handle_input.await_args.args[0].text == "next"
+    assert not session.queue

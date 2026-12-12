@@ -56,7 +56,6 @@
       <div class="toolbar">
         <label for="filesSession" data-i18n-key="miniapp.label.session">Сессия</label>
         <select id="filesSession"></select>
-        <button id="filesApply" data-i18n-key="miniapp.btn.apply">Применить</button>
         <button id="filesUp" data-i18n-key="miniapp.btn.up">Вверх</button>
         <button id="filesRefresh" data-i18n-key="miniapp.btn.refresh">Обновить</button>
         <button id="filesCreateFile" data-i18n-key="miniapp.btn.create_file">Создать файл</button>
@@ -289,14 +288,14 @@
       <div id="schedulerPanel" class="hidden">
         <div class="status-cards-grid" style="margin-top: 12px;">
           <div class="status-card">
-            <div class="status-card-header">Job</div>
+            <div class="status-card-header" data-i18n-key="miniapp.scheduler.job">Задание</div>
             <div class="status-card-body">
               <div class="field">
                 <label for="schedulerJobName" data-i18n-key="miniapp.label.name">Название</label>
                 <input id="schedulerJobName" type="text" />
               </div>
               <div class="field">
-                <label for="schedulerCron">Cron</label>
+                <label for="schedulerCron" data-i18n-key="miniapp.scheduler.schedule">Расписание (cron)</label>
                 <input id="schedulerCron" type="text" placeholder="*/15 * * * *" />
               </div>
               <div class="field">
@@ -308,7 +307,7 @@
                 <input id="schedulerEnabled" type="checkbox" checked />
               </div>
               <div class="field">
-                <label for="schedulerPayload">Payload (JSON)</label>
+                <label for="schedulerPayload" data-i18n-key="miniapp.scheduler.payload">Данные задания (JSON)</label>
                 <textarea id="schedulerPayload" rows="5" placeholder='{"key": "value"}'></textarea>
               </div>
               <div class="toolbar">
@@ -322,7 +321,7 @@
             </div>
           </div>
           <div class="status-card">
-            <div class="status-card-header">Jobs</div>
+            <div class="status-card-header" data-i18n-key="miniapp.scheduler.jobs">Задания</div>
             <div class="status-card-body">
               <div id="schedulerSelectedMeta" class="pre-wrap"></div>
               <ul id="schedulerJobsList" class="tree"></ul>
@@ -554,6 +553,6 @@
     </section>
   </main>
 
-  <script src="./app.js?v=20261125-01"></script>
+  <script src="./app.js?v=20261212-01"></script>
 </body>
 </html>

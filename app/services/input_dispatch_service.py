@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections import deque
 from typing import Any, Optional
+
+from modes.sdk.services.input_routing import IMAGE_ANALYSIS_FAILED
 
 from app.services.input_dispatch_models import (
     DIRECT_TMUX_DEST_KEY,
@@ -22,7 +25,7 @@ from app.services.input_dispatch_models import (
 from i18n import t
 from utils.cli import build_attachment_ref
 from utils.lang import resolve_user_lang
-from session import get_session_execution_backend, has_live_tmux, session_runtime_uid
+from session import get_session_execution_backend, has_live_tmux, session_active_cli_name, session_runtime_uid
 from app.services.telegram_ui_scope import TelegramUiKey
 from sessions.queue_item import append_session_queue_item, normalize_queue_item_payload
 from sessions.session_state_access import (
@@ -648,12 +651,35 @@ class InputDispatchService:
             self._remember_pending_prompt_message(ui_key, getattr(message, "message_id", None))
         return message
 
-    async def _show_pending_prompt(self, *, ui_key: Any, pending_input: PendingInput, chat_id: Any, context, lang: str = "ru") -> None:
+    async def _show_pending_prompt(
+        self, *, ui_key: Any, pending_input: PendingInput, chat_id: Any, context, lang: str = "ru", session=None,
+    ) -> None:
         await self._retire_pending_prompt(ui_key=ui_key, context=context, dest=getattr(pending_input, "dest", None))
+        pending_map = getattr(getattr(self.bot_app, "ui_state", None), "pending", None)
+        head = self.pending_head(pending_map, ui_key)
+        if head is None:
+            return
+        if head is not pending_input or session is None:
+            session = self.bot_app.manager.get_by_uid(str(getattr(head, "session_uid", "") or ""))
+        pending_input = head
+        if session is not None:
+            if getattr(pending_input, "action", self.PENDING_ACTION_QUEUE_CHOICE) != self.PENDING_ACTION_CONFIRM:
+                await self.refresh_busy_pending_action(session, pending_input)
         action = str(getattr(pending_input, "action", "") or "")
+        decision = self.pending_input_decision_for_action(action, pending_input=pending_input, lang=lang)
+        if session is not None:
+            name = str(getattr(session, "name", "") or getattr(session, "id", ""))
+            tool = session_active_cli_name(session)
+            excerpt = str(getattr(pending_input, "text", "") or "")[:200]
+            busy = t("common.yes" if self._is_session_running(session, self.bot_app) else "common.no", lang)
+            status = t(
+                "msg.input.context", lang, name=name, tool=tool, text=excerpt, busy=busy,
+                queue=len(getattr(session, "queue", None) or []),
+            )
+            decision = PendingInputDecision(action=decision.action, text=f"{decision.text}\n\n{status}", payload=decision.payload)
         await self.send_pending_input_decision(
             context=context,
-            decision=self.pending_input_decision_for_action(action, pending_input=pending_input, lang=lang),
+            decision=decision,
             dest=getattr(pending_input, "dest", None),
             chat_id=chat_id,
             ui_key=ui_key,
@@ -688,10 +714,12 @@ class InputDispatchService:
         queue_ref = getattr(session, "queue", None)
         if queue_ref is None:
             return False
-        item = cls.queue_item_from_pending(pending_input)
-        if not queue_ref:
-            return cls.append_queue_item(session, item)
-        tail = queue_ref[-1]
+        target = getattr(pending_input, "queue_target", None)
+        snapshot = getattr(pending_input, "queue_target_snapshot", None)
+        index = next((i for i, queued in enumerate(queue_ref) if queued is target), None)
+        if index is None or queue_ref[index] != snapshot:
+            return False
+        tail = queue_ref[index]
         if isinstance(tail, dict):
             current = PendingInput(
                 session_id=str(getattr(session, "id", "") or ""),
@@ -700,19 +728,11 @@ class InputDispatchService:
                 image_path=str((tail or {}).get("image_path") or "").strip() or None,
                 image_paths=list((tail or {}).get("image_paths") or []) or None,
             )
-            queue_ref[-1] = cls.queue_item_from_pending(cls._merge_pending_inputs(current, pending_input))
-            return True
-        if isinstance(tail, str):
-            queue_ref[-1] = cls.queue_item_from_pending(
-                cls._merge_pending_inputs(
-                    PendingInput(
-                        session_id=str(getattr(session, "id", "") or ""),
-                        text=str(tail or ""),
-                        dest=dict(getattr(pending_input, "dest", {}) or {}),
-                    ),
-                    pending_input,
-                )
-            )
+            merged = cls.queue_item_from_pending(cls._merge_pending_inputs(current, pending_input))
+            for field in ("queue_id", "attachments", "created_at"):
+                if field in tail:
+                    merged[field] = tail[field]
+            queue_ref[index] = merged
             return True
         return False
 
@@ -784,6 +804,11 @@ class InputDispatchService:
                 else self.PENDING_ACTION_QUEUE_CONFIRM
             )
         pending_input.action = action
+        queue = getattr(session, "queue", None) or []
+        if queue and isinstance(queue[-1], str):
+            queue[-1] = normalize_queue_item_payload(queue[-1], fallback_dest=pending_input.dest)
+        pending_input.queue_target = queue[-1] if queue else None
+        pending_input.queue_target_snapshot = copy.deepcopy(queue[-1]) if queue else None
         return action
 
     async def _handle_busy_pending_input(
@@ -812,7 +837,7 @@ class InputDispatchService:
             return
         await self.refresh_busy_pending_action(session, merged)
         self._record_queue_metric()
-        await self._show_pending_prompt(ui_key=ui_key, pending_input=merged, chat_id=chat_id, context=context, lang=lang)
+        await self._show_pending_prompt(ui_key=ui_key, pending_input=merged, chat_id=chat_id, context=context, lang=lang, session=session)
 
     async def choice_menu_blocking_text(self, session) -> str:
         """Текст меню на экране. Пустая строка — свободный текст в панель можно.
@@ -988,7 +1013,9 @@ class InputDispatchService:
                     chat_id=chat_id,
                 )
                 return
-            await self._show_pending_prompt(ui_key=ui_key, pending_input=merged, chat_id=chat_id, context=context, lang=lang)
+            await self._show_pending_prompt(
+                ui_key=ui_key, pending_input=merged, chat_id=chat_id, context=context, lang=lang, session=session,
+            )
             return
 
         if self._is_session_busy(session, self.bot_app):
@@ -1524,7 +1551,7 @@ class InputDispatchService:
         router.mode_registry = getattr(self.bot_app, "mode_registry_service", router.mode_registry)
 
         try:
-            await self.bot_app.mode_input_router.route_mode_or_cli(
+            routing_result = await self.bot_app.mode_input_router.route_mode_or_cli(
                 bot_app=self.bot_app,
                 session=session,
                 text=str(text or ""),
@@ -1543,4 +1570,4 @@ class InputDispatchService:
                 str(get_active_mode(session, "") or ""),
             )
             raise
-        return handled_without_run
+        return handled_without_run or routing_result is IMAGE_ANALYSIS_FAILED

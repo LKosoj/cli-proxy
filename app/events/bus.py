@@ -232,6 +232,7 @@ class RuntimeConfigReloadFailedEvent(BaseSystemEvent):
 class _QueuedEvent:
     event: BaseSystemEvent
     done: asyncio.Future[None]
+    dispatch: asyncio.Task[None] | None = None
 
 
 class SystemEventBus:
@@ -282,8 +283,15 @@ class SystemEventBus:
         message = self._coerce_event(event, payload)
         runtime_queue = self._ensure_runtime()
         done = asyncio.get_running_loop().create_future()
-        await runtime_queue.put(_QueuedEvent(event=message, done=done))
-        await done
+        queued = _QueuedEvent(event=message, done=done)
+        await runtime_queue.put(queued)
+        try:
+            await done
+        except asyncio.CancelledError:
+            if isinstance(message, ScheduledJobEvent) and queued.dispatch is not None:
+                queued.dispatch.cancel()
+                await asyncio.gather(queued.dispatch, return_exceptions=True)
+            raise
 
     async def drain(self) -> None:
         if self._closed:
@@ -329,7 +337,11 @@ class SystemEventBus:
         try:
             while True:
                 queued = await queue.get()
+                if isinstance(queued.event, ScheduledJobEvent) and queued.done.cancelled():
+                    queue.task_done()
+                    continue
                 task = asyncio.create_task(self._dispatch(queued), name=f"system-event:{queued.event.event_name}")
+                queued.dispatch = task
                 self._dispatch_tasks.add(task)
                 task.add_done_callback(self._on_dispatch_done)
                 queue.task_done()

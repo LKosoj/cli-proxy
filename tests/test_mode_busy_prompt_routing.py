@@ -199,7 +199,7 @@ def test_stage_user_input_retires_previous_prompt_by_clearing_reply_markup() -> 
     asyncio.run(service.stage_user_input(session, "second", 101, object(), dest=dest))
 
     assert len(sent) == 2
-    assert all(item["text"] == InputDispatchService.take_in_work_prompt_text() for item in sent)
+    assert all(item["text"].startswith(InputDispatchService.take_in_work_prompt_text()) for item in sent)
     assert cleared == [{"chat_id": 101, "message_id": 1, "dest": dest}]
     pending = InputDispatchService.pending_head(bot_app.ui_state.pending, service._pending_ui_key(dest, 101))
     assert pending is not None
@@ -334,7 +334,7 @@ def test_stage_user_input_busy_requires_entry_confirmation_before_queue_choice()
     assert pending.text == "hello"
     assert pending.action == InputDispatchService.PENDING_ACTION_CONFIRM
     assert session.queue == []
-    assert [item["text"] for item in sent] == [InputDispatchService.take_in_work_prompt_text()]
+    assert len(sent) == 1 and sent[0]["text"].startswith(InputDispatchService.take_in_work_prompt_text())
 
 
 def test_stage_user_input_busy_still_prompts_queue_choice_when_confirmation_disabled() -> None:
@@ -375,7 +375,7 @@ def test_stage_user_input_busy_still_prompts_queue_choice_when_confirmation_disa
     assert pending.text == "hello"
     assert pending.action == InputDispatchService.PENDING_ACTION_QUEUE_CONFIRM
     assert session.queue == []
-    assert [item["text"] for item in sent] == [InputDispatchService.queue_confirm_prompt_text()]
+    assert len(sent) == 1 and sent[0]["text"].startswith(InputDispatchService.queue_confirm_prompt_text())
 
 
 def test_enqueue_if_busy_considers_existing_session_queue_as_busy() -> None:

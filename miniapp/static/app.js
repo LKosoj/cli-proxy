@@ -40,6 +40,9 @@
     selectedPath: "",
     openFile: null,
     openFileRevision: null,
+    openFileSessionUid: "",
+    openFileContent: "",
+    filesRequest: 0,
     editorReady: false,
     activeConfigSection: "telegram",
     activeDefaultsSubTab: "general",
@@ -1510,6 +1513,42 @@
     updateSchedulerPauseResumeButtons();
   }
 
+  function schedulerScheduleText(cron) {
+    const fields = String(cron || "").trim().split(/\s+/);
+    if (fields.length !== 5) return String(cron || "-");
+    const [minute, hour, day, month, weekday] = fields;
+    if (hour === "*" && day === "*" && month === "*" && weekday === "*") {
+      if (minute === "*") return t("miniapp.scheduler.every_minute", "Каждую минуту");
+      const step = minute.match(/^\*\/(\d+)$/);
+      if (minute === "0") return t("miniapp.scheduler.hourly", "Каждый час");
+      if (step && Number(step[1]) > 0 && 60 % Number(step[1]) === 0) return t("miniapp.scheduler.every_n_minutes", "Каждые {n} мин").replace("{n}", step[1]);
+    }
+    if (/^\d+$/.test(hour) && /^\d+$/.test(minute) && day === "*" && month === "*" && ["*", "1-5"].includes(weekday)) {
+      const pattern = weekday === "1-5" ? t("miniapp.scheduler.weekdays", "По будням в {time}") : t("miniapp.scheduler.every_day_at", "Каждый день в {time}");
+      return pattern.replace("{time}", `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`);
+    }
+    return "";
+  }
+
+  function renderSchedulerJobMeta(job, meta) {
+    const schedule = schedulerScheduleText(job.cron);
+    const next = Number(job.next_run_at || 0);
+    const last = Number(job.last_fired_at || 0);
+    const status = String(job.last_status || "");
+    let reason = String(job.last_error || "");
+    const missed = reason.match(/^Missed scheduled time by (\d+) seconds$/);
+    const timeout = reason.match(/^Job dispatch timed out after (\d+) seconds$/);
+    if (missed) reason = t("miniapp.scheduler.missed_reason", "Опоздание: {seconds} с").replace("{seconds}", missed[1]);
+    if (timeout) reason = t("miniapp.scheduler.timeout_reason", "Ожидание отправки истекло через {seconds} с; остановка задания не гарантируется").replace("{seconds}", timeout[1]);
+    meta.textContent = [
+      `${t("miniapp.scheduler.schedule", "Расписание (cron)")}: ${schedule ? schedule + " (" + job.cron + ")" : job.cron || "-"}`,
+      `${t("miniapp.scheduler.next_run", "Следующий запуск")}: ${next > 0 ? serverTimeText("", next) : "-"}`,
+      `${t("miniapp.scheduler.last_run", "Последний запуск")}: ${last > 0 ? serverTimeText("", last) : "-"}`,
+      `${t("miniapp.scheduler.result", "Результат")}: ${status ? t(`miniapp.scheduler.status_${status}`, status) : "-"}`,
+      ...(reason ? [`${t("miniapp.scheduler.reason", "Причина")}: ${reason}`] : []),
+    ].join("\n");
+  }
+
   function renderSchedulerJobs(jobs) {
     const list = document.getElementById("schedulerJobsList");
     const meta = document.getElementById("schedulerSelectedMeta");
@@ -1519,11 +1558,9 @@
     list.innerHTML = "";
     if (!items.length) {
       meta.textContent = state.schedulerProjectSlug
-        ? `${t("miniapp.scheduler.no_jobs_for_project", "Для проекта")} ${state.schedulerProjectSlug} jobs пока нет.`
+        ? t("miniapp.scheduler.no_jobs_for_project", "Нет заданий для проекта {project}").replace("{project}", state.schedulerProjectSlug)
         : t("miniapp.scheduler.select_project_first", "Сначала выберите проект.");
-      if (!state.schedulerSelectedJobId) {
-        resetSchedulerForm();
-      }
+      resetSchedulerForm();
       return;
     }
     items.forEach((job) => {
@@ -1537,14 +1574,7 @@
         document.querySelectorAll("#schedulerJobsList li").forEach((item) => item.classList.remove("selected"));
         li.classList.add("selected");
         selectSchedulerJob(job.job_id);
-        const nextRun = Number(job.next_run_at || 0);
-        const lastRun = Number(job.last_fired_at || 0);
-        meta.textContent = [
-          `Job: ${job.job_name || job.job_id}`,
-          `ID: ${job.job_id}`,
-          `Next run: ${nextRun > 0 ? serverTimeText("", nextRun) : "-"}`,
-          `Last fired: ${lastRun > 0 ? serverTimeText("", lastRun) : "-"}`,
-        ].join("\n");
+        renderSchedulerJobMeta(job, meta);
       };
       list.appendChild(li);
     });
@@ -1552,6 +1582,7 @@
       const selected = findSchedulerJob(state.schedulerSelectedJobId);
       if (selected) {
         selectSchedulerJob(selected.job_id);
+        renderSchedulerJobMeta(selected, meta);
         return;
       }
     }
@@ -1698,7 +1729,6 @@
           job_id: jobId,
         }),
       });
-      setSchedulerStatus(t("miniapp.scheduler.job_dispatched", "Job отправлена на немедленную публикацию события."));
       await fetchSchedulerJobs();
     } catch (err) {
       setSchedulerStatus(`${t("miniapp.scheduler.err_run_now", "Ошибка scheduler run_now:")} ${err.message || "unknown"}`, false);
@@ -1923,7 +1953,15 @@
       }
       state.filesSessionsSignature = nextSignature;
     }
+    const previousSession = state.filesSessionUid;
     state.filesSessionUid = String(select.value || "");
+    if (previousSession && previousSession !== state.filesSessionUid) {
+      state.selectedPath = "";
+      state.currentDir = ".";
+      document.getElementById("filesTree").innerHTML = "";
+      document.getElementById("filesPath").textContent = "";
+      void loadTree(".");
+    }
   }
 
   function renderSettingsSessionOptions(payload) {
@@ -2710,7 +2748,7 @@
       const isActive = b.dataset.tab === navTab;
       b.classList.toggle("active", isActive);
       b.setAttribute("aria-selected", isActive ? "true" : "false");
-      b.setAttribute("tabindex", isActive ? "0" : "-1");
+      b.setAttribute("tabindex", "0");
     });
     document.querySelectorAll(".tab").forEach((el) => {
       const isActive = el.id === `tab-${tab}`;
@@ -3302,7 +3340,7 @@
       cfg.scheduler.job_timeout_sec = 3600;
     }
     if (!Number.isFinite(Number(cfg.scheduler.misfire_grace_sec)) || Number(cfg.scheduler.misfire_grace_sec) < 0) {
-      cfg.scheduler.misfire_grace_sec = 30;
+      cfg.scheduler.misfire_grace_sec = 60;
     }
     cfg.security.rate_limits.enabled = cfg.security.rate_limits.enabled !== undefined ? !!cfg.security.rate_limits.enabled : false;
     cfg.security.rate_limits.backend = cfg.security.rate_limits.backend || "sqlite";
@@ -3604,14 +3642,14 @@
       },
       {
         key: "scheduler",
-        title: "scheduler",
+        title: t("miniapp.tab.scheduler", "Планировщик"),
         inner: [
-          fieldHtml({ id: "sched-enabled", label: "enabled", kind: "checkbox" }),
-          fieldHtml({ id: "sched-timezone", label: "timezone" }),
-          fieldHtml({ id: "sched-tick-interval", label: "tick_interval_sec", kind: "number" }),
-          fieldHtml({ id: "sched-max-concurrent", label: "max_concurrent_jobs", kind: "number" }),
-          fieldHtml({ id: "sched-job-timeout", label: "job_timeout_sec", kind: "number" }),
-          fieldHtml({ id: "sched-misfire-grace", label: "misfire_grace_sec", kind: "number" }),
+          fieldHtml({ id: "sched-enabled", label: t("miniapp.scheduler.enabled", "Включено"), kind: "checkbox" }),
+          fieldHtml({ id: "sched-timezone", label: t("miniapp.scheduler.timezone", "Часовой пояс") }),
+          fieldHtml({ id: "sched-tick-interval", label: t("miniapp.scheduler.interval", "Интервал проверки, с"), kind: "number" }),
+          fieldHtml({ id: "sched-max-concurrent", label: t("miniapp.scheduler.concurrent", "Одновременных заданий"), kind: "number" }),
+          fieldHtml({ id: "sched-job-timeout", label: t("miniapp.scheduler.wait", "Ожидание отправки, с"), kind: "number" }),
+          fieldHtml({ id: "sched-misfire-grace", label: t("miniapp.scheduler.grace", "Допустимое опоздание, с"), kind: "number" }),
         ].join(""),
       },
       {
@@ -4120,6 +4158,7 @@
   }
 
   async function loadTree(path = state.currentDir || ".") {
+    const request = ++state.filesRequest;
     const status = document.getElementById("filesStatus");
     status.textContent = t("miniapp.status.loading", "Загрузка…");
     try {
@@ -4129,7 +4168,11 @@
         return;
       }
       const result = await api(`/files/tree?path=${encodeURIComponent(path)}&session_uid=${encodeURIComponent(sessionUid)}`);
+      if (request !== state.filesRequest || sessionUid !== currentFilesSessionUid()) return;
       state.currentDir = result.path || ".";
+      if (state.selectedPath !== state.currentDir && !(result.items || []).some(item => item.path === state.selectedPath)) {
+        state.selectedPath = "";
+      }
       const active = state.statusLastPayload?.active_session || {};
       if (active.execution_target === "remote") {
         const root = active.remote_project_root || "unknown";
@@ -4142,6 +4185,7 @@
       (result.items || []).forEach((item) => {
         const li = document.createElement("li");
         li.textContent = `${item.is_dir ? "📁" : "📄"} ${item.name}`;
+        if (state.selectedPath === item.path) li.classList.add("selected");
         li.onclick = async () => {
           document.querySelectorAll("#filesTree li").forEach((e) => e.classList.remove("selected"));
           li.classList.add("selected");
@@ -4149,14 +4193,14 @@
           if (item.is_dir) {
             await loadTree(item.path);
           } else {
-            await openFile(item.path);
-            switchTab("editor");
+            if (await openFile(item.path)) switchTab("editor");
           }
         };
         tree.appendChild(li);
       });
       status.textContent = "";
     } catch (err) {
+      if (request !== state.filesRequest) return;
       if (err.status === 400) {
         status.textContent = t("miniapp.status.no_session", "Сессия не выбрана");
       } else {
@@ -4165,16 +4209,27 @@
     }
   }
 
-  async function openFile(path) {
-    const sessionUid = currentFilesSessionUid();
+  async function openFile(path, sessionUid = currentFilesSessionUid()) {
     if (!sessionUid) {
       throw new Error(t("miniapp.status.no_session", "Сессия не выбрана"));
     }
+    if (sessionUid !== currentFilesSessionUid()) {
+      await uiAlert(t("miniapp.status.no_session", "Сессия не выбрана"));
+      return false;
+    }
+    const request = ++state.filesRequest;
     const result = await api(`/files/read?path=${encodeURIComponent(path)}&session_uid=${encodeURIComponent(sessionUid)}`);
+    if (request !== state.filesRequest || sessionUid !== currentFilesSessionUid()) return false;
+    state.openFileSessionUid = sessionUid;
+    state.openFileContent = result.content || "";
+    document.getElementById("editorConflictDialog").style.display = "none";
+    document.getElementById("editorConflictDiff").textContent = "";
+    document.getElementById("editorForceSave").style.display = "none";
+    document.getElementById("editorSave").style.display = "inline-block";
     state.openFile = path;
     state.openFileRevision = result.revision;
     editor.setValue(result.content || "", -1);
-    document.getElementById("editorPath").textContent = path;
+    document.getElementById("editorPath").textContent = `${document.getElementById("filesSession").selectedOptions[0]?.textContent || sessionUid} — ${path}`;
     document.getElementById("editorMeta").textContent = statusValueText(result.meta || {});
     const lower = path.toLowerCase();
     if (lower.endsWith(".py")) editor.session.setMode("ace/mode/python");
@@ -4183,27 +4238,29 @@
     else if (lower.endsWith(".yml") || lower.endsWith(".yaml")) editor.session.setMode("ace/mode/yaml");
     else editor.session.setMode("ace/mode/text");
     scheduleEditorResize();
+    return true;
   }
 
   async function saveFile(force = false) {
     if (!state.openFile) return;
-    const sessionUid = currentFilesSessionUid();
-    if (!sessionUid) {
-      throw new Error(t("miniapp.status.no_session", "Сессия не выбрана"));
-    }
+    const sessionUid = state.openFileSessionUid;
+    if (!sessionUid) return;
+    const path = state.openFile;
     const content = editor.getValue();
     try {
       const result = await api("/files/write", {
         method: "POST",
         body: JSON.stringify({ 
           session_uid: sessionUid, 
-          path: state.openFile, 
+          path,
           content, 
           expected_revision: state.openFileRevision,
           force: force
         }),
       });
+      if (state.openFile !== path || state.openFileSessionUid !== sessionUid) return;
       state.openFileRevision = result.revision;
+      state.openFileContent = content;
       
       // Hide conflict UI if it was visible and save succeeded
       document.getElementById("editorConflictDialog").style.display = "none";
@@ -4213,6 +4270,7 @@
       tg.showScanResult?.(t("miniapp.files.saved", "Файл сохранён"));
       await loadTree(state.currentDir);
     } catch (err) {
+      if (state.openFile !== path || state.openFileSessionUid !== sessionUid) return;
       if (err.status === 409 && err.body && err.body.diff_unified) {
         document.getElementById("editorConflictDialog").style.display = "block";
         document.getElementById("editorConflictDiff").textContent = err.body.diff_unified;
@@ -4228,15 +4286,13 @@
     if (!state.openFile) return;
     const ok = await uiConfirm(t("miniapp.files.reset_confirm", "Сбросить несохраненные изменения и перезагрузить файл с диска?"));
     if (!ok) return;
-    await openFile(state.openFile);
+    await openFile(state.openFile, state.openFileSessionUid);
   }
 
   function downloadOpenFile() {
     if (!state.openFile) return;
-    const sessionUid = currentFilesSessionUid();
-    if (!sessionUid) {
-      throw new Error(t("miniapp.status.no_session", "Сессия не выбрана"));
-    }
+    const sessionUid = state.openFileSessionUid;
+    if (!sessionUid) return;
     const qs = new URLSearchParams({
       path: state.openFile,
       session_uid: sessionUid,
@@ -4274,9 +4330,14 @@
     if (!sessionUid) {
       throw new Error(t("miniapp.status.no_session", "Сессия не выбрана"));
     }
-    if (!(await uiConfirm(t("miniapp.files.delete_confirm", "Удалить {path}?").replace("{path}", state.selectedPath)))) return;
-    await api("/files/delete", { method: "POST", body: JSON.stringify({ session_uid: sessionUid, path: state.selectedPath }) });
-    if (state.openFile === state.selectedPath) {
+    const path = state.selectedPath;
+    const project = document.getElementById("filesSession").selectedOptions[0]?.textContent || sessionUid;
+    if (!(await uiConfirm(`${project} — ${t("miniapp.files.delete_confirm", "Удалить {path}?").replace("{path}", path)}`))) return;
+    await api("/files/delete", { method: "POST", body: JSON.stringify({ session_uid: sessionUid, path }) });
+    if (sessionUid !== currentFilesSessionUid()) return;
+    if (state.selectedPath === path) state.selectedPath = "";
+    if (state.currentDir === path) state.currentDir = path.split("/").slice(0, -1).join("/") || ".";
+    if (state.openFile === path && state.openFileSessionUid === sessionUid) {
       state.openFile = null;
       state.openFileRevision = null;
       editor.setValue("", -1);
@@ -4286,7 +4347,11 @@
 
   function bindButtons() {
     document.querySelectorAll(".tabs button").forEach((b) => {
-      b.onclick = () => switchTab(b.dataset.tab);
+      b.onclick = async () => {
+        if (document.getElementById("tab-editor").classList.contains("active") && editor.getValue() !== state.openFileContent &&
+            !(await uiConfirm(t("miniapp.files.unsaved_confirm", "Несохранённые изменения будут потеряны. Продолжить?")))) return;
+        switchTab(b.dataset.tab);
+      };
     });
 
     document.getElementById("cfgRefresh").onclick = async () => loadConfig();
@@ -4294,12 +4359,12 @@
     document.getElementById("cfgDiff").onclick = async () => previewDiff();
     document.getElementById("cfgSave").onclick = async () => saveConfig();
 
-    document.getElementById("filesSession").onchange = () => {
-      applyFilesStateFromControls();
-    };
-    document.getElementById("filesApply").onclick = async () => {
+    document.getElementById("filesSession").onchange = async () => {
       applyFilesStateFromControls();
       state.selectedPath = "";
+      state.currentDir = ".";
+      document.getElementById("filesTree").innerHTML = "";
+      document.getElementById("filesPath").textContent = "";
       await loadTree(".");
     };
     document.getElementById("filesRefresh").onclick = async () => loadTree(state.currentDir);
@@ -4314,9 +4379,15 @@
     document.getElementById("filesDelete").onclick = async () => deletePath();
 
     document.getElementById("editorReload").onclick = async () => {
-      if (state.openFile) await openFile(state.openFile);
+      if (editor.getValue() !== state.openFileContent &&
+          !(await uiConfirm(t("miniapp.files.unsaved_confirm", "Несохранённые изменения будут потеряны. Продолжить?")))) return;
+      if (state.openFile) await openFile(state.openFile, state.openFileSessionUid);
     };
-    document.getElementById("editorClose").onclick = () => switchTab("files");
+    document.getElementById("editorClose").onclick = async () => {
+      if (editor.getValue() !== state.openFileContent &&
+          !(await uiConfirm(t("miniapp.files.unsaved_confirm", "Несохранённые изменения будут потеряны. Продолжить?")))) return;
+      switchTab("files");
+    };
     document.getElementById("editorDownload").onclick = () => downloadOpenFile();
     document.getElementById("editorSave").onclick = async () => saveFile();
     document.getElementById("editorForceSave").onclick = async () => saveFile(true);
@@ -4329,7 +4400,7 @@
       document.getElementById("editorConflictDialog").style.display = "none";
       document.getElementById("editorForceSave").style.display = "none";
       document.getElementById("editorSave").style.display = "inline-block";
-      if (state.openFile) await openFile(state.openFile);
+      if (state.openFile) await openFile(state.openFile, state.openFileSessionUid);
     };
     document.getElementById("editorConflictForceSave").onclick = async () => saveFile(true);
     document.getElementById("editorUndo").onclick = async () => resetOpenFileBuffer();
@@ -4685,15 +4756,19 @@
     const sessionUid = state.reportsSelectedSessionUid;
     if (!reportId || !sessionUid) return;
     try {
-      const url = `/api/reports/${encodeURIComponent(reportId)}/download?session_uid=${encodeURIComponent(sessionUid)}&format=md`;
+      const url = `./api/reports/${encodeURIComponent(reportId)}/download?session_uid=${encodeURIComponent(sessionUid)}&format=md`;
+      const response = await fetch(url, { headers: { "X-Telegram-Init-Data": initData() } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blobUrl = URL.createObjectURL(await response.blob());
       const a = document.createElement("a");
-      a.href = url;
+      a.href = blobUrl;
       a.download = reportId;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
     } catch (err) {
-      alert(`${t("miniapp.reports.err_download", "Ошибка скачивания:")} ${err.message || "unknown"}`);
+      uiAlert(`${t("miniapp.reports.err_download", "Ошибка скачивания:")} ${err.message || "unknown"}`);
     }
   }
 

@@ -403,17 +403,12 @@ class CallbackHandler(CallbackActionsMixin):
         if not pending:
             return
         dispatch = getattr(self.bot_app, "input_dispatch_service", None)
-        action = str(getattr(pending, "action", "") or InputDispatchService.PENDING_ACTION_QUEUE_CHOICE)
         if dispatch is None or not hasattr(dispatch, "send_pending_input_decision"):
             return
         try:
             lang = resolve_user_lang(self.bot_app.config, chat_id=int(chat_id))
-            await dispatch.send_pending_input_decision(
-                context=context,
-                decision=dispatch.pending_input_decision_for_action(action, pending_input=pending, lang=lang),
-                dest=getattr(pending, "dest", None),
-                chat_id=int(chat_id),
-                ui_key=ui_key,
+            await dispatch._show_pending_prompt(
+                context=context, pending_input=pending, chat_id=int(chat_id), ui_key=ui_key, lang=lang,
             )
         except Exception:
             logging.exception("failed to show next pending input chat_id=%s", int(chat_id))
@@ -606,6 +601,25 @@ class CallbackHandler(CallbackActionsMixin):
             return
         if await self.bot_app.session_ui.handle_callback(query, chat_id, context):
             return
+        data = str(query.data or "")
+        if data in {
+            "cancel_current", "take_pending_input", "send_current_tmux", "queue_append_pending", "queue_input", "discard_input",
+        }:
+            dispatch = getattr(self.bot_app, "input_dispatch_service", None)
+            records = dispatch._pending_prompt_messages() if dispatch is not None else {}
+            if records.get(ui_key) != getattr(query.message, "message_id", None):
+                await self._respond_callback(context=context, query=query, chat_id=int(chat_id), text=t("msg.session.menu_stale", lang))
+                return
+            pending = InputDispatchService.pending_head(self.bot_app.ui_state.pending, ui_key)
+            if pending is not None and self._resolve_pending_session(pending)[0] is None:
+                dispatch.clear_pending_prompt_record(ui_key)
+                InputDispatchService.pop_pending(self.bot_app.ui_state.pending, ui_key)
+                await self._respond_callback(
+                    context=context, query=query, chat_id=int(chat_id), text=t("msg.error.session_closed_stale", lang),
+                )
+                await self._show_next_pending_input(chat_id=int(chat_id), context=context, message_thread_id=ui_key.message_thread_id)
+                return
+            dispatch.clear_pending_prompt_record(ui_key)
         if query.data == "cancel_current":
             pending_map = self.bot_app.ui_state.pending
             pending, session, purged = self._next_live_pending_input(ui_key=ui_key)
@@ -709,6 +723,7 @@ class CallbackHandler(CallbackActionsMixin):
                 context,
                 dest=dict(getattr(pending, "dest", {}) or {}),
             )
+            await self._show_next_pending_input(chat_id=int(chat_id), context=context, message_thread_id=ui_key.message_thread_id)
             return
         if query.data == "send_current_tmux":
             pending_map = self.bot_app.ui_state.pending
@@ -730,6 +745,9 @@ class CallbackHandler(CallbackActionsMixin):
                     chat_id=int(chat_id),
                     text=t("msg.error.tmux_current_send_failed", lang),
                 )
+                await dispatch._show_pending_prompt(
+                    ui_key=ui_key, pending_input=pending, chat_id=int(chat_id), context=context, lang=lang,
+                )
                 return
             # Меню могло открыться уже после вопроса «отправить в панель».
             # Вставка в этот кадр пропадает, цифру выбирает только кнопка.
@@ -738,9 +756,8 @@ class CallbackHandler(CallbackActionsMixin):
             if callable(checker):
                 menu = str(await checker(session) or "")
             if menu:
-                if hasattr(dispatch, "clear_pending_prompt_record"):
-                    dispatch.clear_pending_prompt_record(ui_key)
-                InputDispatchService.pop_pending(pending_map, ui_key)
+                if InputDispatchService.pending_head(pending_map, ui_key) is pending:
+                    InputDispatchService.pop_pending(pending_map, ui_key)
                 await self._respond_callback(
                     context=context,
                     query=query,
@@ -797,9 +814,8 @@ class CallbackHandler(CallbackActionsMixin):
                         getattr(session, "id", "?"),
                     )
                 return
-            if hasattr(dispatch, "clear_pending_prompt_record"):
-                dispatch.clear_pending_prompt_record(ui_key)
-            InputDispatchService.pop_pending(pending_map, ui_key)
+            if InputDispatchService.pending_head(pending_map, ui_key) is pending:
+                InputDispatchService.pop_pending(pending_map, ui_key)
             await self._respond_callback(
                 context=context,
                 query=query,
@@ -833,11 +849,17 @@ class CallbackHandler(CallbackActionsMixin):
             dispatch = getattr(self.bot_app, "input_dispatch_service", None)
             if dispatch is not None and hasattr(dispatch, "clear_pending_prompt_record"):
                 dispatch.clear_pending_prompt_record(ui_key)
-            InputDispatchService.pop_pending(pending_map, ui_key)
             try:
                 ok = InputDispatchService.append_pending_to_queue_tail(session, pending)
                 if not ok:
-                    raise RuntimeError("queue append rejected")
+                    await self._respond_callback(
+                        context=context, query=query, chat_id=int(chat_id), text=t("msg.input.queue_changed", lang),
+                    )
+                    await dispatch._show_pending_prompt(
+                        ui_key=ui_key, pending_input=pending, chat_id=int(chat_id), context=context, lang=lang,
+                    )
+                    return
+                InputDispatchService.pop_pending(pending_map, ui_key)
                 await self._persist_session_async(int(chat_id), session.id)
             except Exception:
                 logging.exception(
@@ -850,6 +872,10 @@ class CallbackHandler(CallbackActionsMixin):
                     chat_id=int(chat_id),
                     text=t("msg.error.queue_append_failed", lang),
                 )
+                if InputDispatchService.pending_head(pending_map, ui_key) is pending:
+                    await dispatch._show_pending_prompt(
+                        ui_key=ui_key, pending_input=pending, chat_id=int(chat_id), context=context, lang=lang,
+                    )
                 return
             await self._respond_callback(
                 context=context,
@@ -892,6 +918,10 @@ class CallbackHandler(CallbackActionsMixin):
                     chat_id=int(chat_id),
                     text=t("msg.error.queue_failed", lang),
                 )
+                if InputDispatchService.pending_head(pending_map, ui_key) is pending:
+                    await dispatch._show_pending_prompt(
+                        ui_key=ui_key, pending_input=pending, chat_id=int(chat_id), context=context, lang=lang,
+                    )
                 return
             await self._respond_callback(context=context, query=query, chat_id=int(chat_id), text=t("msg.input.queued", lang))
             await self._show_next_pending_input(

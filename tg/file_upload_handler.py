@@ -183,11 +183,18 @@ class FileUploadHandler:
         context: ContextTypes.DEFAULT_TYPE,
         *,
         message_thread_id: Optional[int] = None,
+        pending: Optional[dict] = None,
+        target_dir: Optional[str] = None,
     ) -> bool:
         ui_key = TelegramUiKey.from_parts(chat_id, message_thread_id)
-        pending = self._app.ui_state.files_pending_upload.get(ui_key)
+        current = self._app.ui_state.files_pending_upload.get(ui_key)
+        if pending is None:
+            pending = current
+            target_dir = pending.get("dir") if pending else None
         if not pending:
             return False
+        if current is not pending or pending.get("dir") != target_dir:
+            return True
         expires_at = float(pending.get("expires_at", 0.0))
         lang = resolve_user_lang(self._app.config, chat_id=chat_id)
         if time.time() > expires_at:
@@ -197,8 +204,8 @@ class FileUploadHandler:
                 **ui_key.reply_kwargs(),
                 text=t("msg.files.upload_expired", lang),
             )
-            return False
-        target_dir = str(pending.get("dir") or "")
+            return True
+        target_dir = str(target_dir or "")
         root_dir = str(pending.get("root") or "")
         if not target_dir or not os.path.isdir(target_dir):
             self._stop_files_upload_wait(chat_id, message_thread_id=ui_key.message_thread_id)

@@ -546,3 +546,134 @@ def test_cron_simple_expression_regression() -> None:
     assert schedule.matches(datetime(2026, 6, 8, 9, 31, tzinfo=timezone.utc)) is False
     assert schedule.matches(datetime(2026, 6, 7, 9, 30, tzinfo=timezone.utc)) is False
     assert schedule.next_after(_ts(2026, 6, 8, 9, 31, 0)) == _ts(2026, 6, 8, 9, 45, 0)
+
+
+def test_scheduler_processes_all_due_jobs_and_records_misfire(tmp_path) -> None:
+    cfg = _build_config(tmp_path, intent="all_due")
+    cfg.scheduler.max_concurrent_jobs = 1
+    cfg.scheduler.misfire_grace_sec = 60
+
+    async def exercise():
+        bus = SystemEventBus()
+        deliveries = []
+        bus.subscribe(ScheduledJobEvent, deliveries.append)
+        service = SchedulerService(ScheduledJobRepository(cfg.defaults.state_path), bus, cfg.scheduler)
+        for job_id in ("a", "b", "c"):
+            service.create_job(owner_id=1, job_id=job_id, cron="* * * * *", target_mode="manager",
+                               notification_target_telegram_session_uid="thread:1:1", now=60)
+        assert len(await service.run_due_jobs(now=165)) == 3
+        assert len(deliveries) == 3
+        assert await service.run_due_jobs(now=165) == []
+        assert await service.run_due_jobs(now=241) == []
+        job = service.get_job(owner_id=1, job_id="a")
+        assert job.last_status == "skipped"
+        assert "61 seconds" in job.last_error
+        assert job.run_count == 1
+
+    asyncio.run(exercise())
+
+
+def test_scheduler_leap_day_and_impossible_date() -> None:
+    leap = CronSchedule.parse("0 0 29 2 *", timezone_name="UTC")
+    assert leap.next_after(_ts(2097, 3, 1, 0, 0)) == _ts(2104, 2, 29, 0, 0)
+    impossible = CronSchedule.parse("0 0 31 2 *", timezone_name="UTC")
+    with pytest.raises(SchedulerValidationError):
+        impossible.next_after(_ts(2026, 1, 1, 0, 0))
+
+
+def test_scheduler_isolates_bad_job_and_times_out_manual_dispatch(tmp_path) -> None:
+    cfg = _build_config(tmp_path, intent="failure_timeout")
+    cfg.scheduler.job_timeout_sec = 1
+
+    async def exercise():
+        async def handler(event):
+            if event.job_id == "slow":
+                await asyncio.Event().wait()
+
+        bus = SystemEventBus()
+        bus.subscribe(ScheduledJobEvent, handler)
+        repo = ScheduledJobRepository(cfg.defaults.state_path)
+        service = SchedulerService(repo, bus, cfg.scheduler)
+        for job_id in ("bad", "slow", "good"):
+            service.create_job(owner_id=1, job_id=job_id, cron="* * * * *", target_mode="manager",
+                               notification_target_telegram_session_uid="thread:1:1", now=60)
+        with repo._connect() as conn:
+            conn.execute(f"UPDATE {repo.TABLE_NAME} SET cron = 'invalid' WHERE job_id = 'bad'")
+        await service.run_due_jobs(now=120)
+        assert repo.get_job("bad").last_status == "error"
+        assert repo.get_job("slow").last_status == "timeout"
+        assert repo.get_job("good").last_status == "triggered"
+        event = await service.run_now(owner_id=1, job_id="slow", now=130)
+        assert event.status == "timeout"
+        assert "timed out" in repo.get_job("slow").last_error
+        await service.run_due_jobs(now=180)
+        assert repo.get_job("good").run_count == 2
+
+    asyncio.run(exercise())
+
+
+def test_scheduler_cancellation_stops_dispatch(tmp_path) -> None:
+    cfg = _build_config(tmp_path, intent="cancel_dispatch")
+
+    async def exercise():
+        entered = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def handler(event):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        bus = SystemEventBus()
+        bus.subscribe(ScheduledJobEvent, handler)
+        service = SchedulerService(ScheduledJobRepository(cfg.defaults.state_path), bus, cfg.scheduler)
+        service.create_job(owner_id=1, job_id="job", cron="* * * * *", target_mode="manager",
+                           notification_target_telegram_session_uid="thread:1:1", now=60)
+        task = asyncio.create_task(service.run_due_jobs(now=120))
+        await entered.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cancelled.is_set()
+        await bus.shutdown()
+
+    asyncio.run(exercise())
+
+
+def test_scheduler_polls_while_previous_dispatch_is_waiting(tmp_path) -> None:
+    cfg = _build_config(tmp_path, intent="parallel_ticks")
+    cfg.scheduler.tick_interval_sec = 1
+    cfg.scheduler.max_concurrent_jobs = 2
+
+    async def exercise():
+        now = 120
+        delivered = asyncio.Event()
+        bus = SystemEventBus()
+        service = SchedulerService(
+            ScheduledJobRepository(cfg.defaults.state_path), bus, cfg.scheduler, time_fn=lambda: now,
+        )
+
+        async def handler(event):
+            nonlocal now
+            if event.job_id == "slow":
+                now = 180
+                await asyncio.Event().wait()
+            else:
+                delivered.set()
+
+        bus.subscribe(ScheduledJobEvent, handler)
+        for job_id, minute in (("slow", 2), ("next", 3)):
+            service.create_job(owner_id=1, job_id=job_id, cron=f"{minute} * * * *", target_mode="manager",
+                               notification_target_telegram_session_uid="thread:1:1", now=60)
+        task = asyncio.create_task(service._run_loop())
+        try:
+            await asyncio.wait_for(delivered.wait(), timeout=10)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await bus.shutdown()
+
+    asyncio.run(exercise())

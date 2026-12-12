@@ -304,3 +304,170 @@ def test_file_saves_bytes_and_passes_caption_and_path(tmp_path, kind, filename, 
             assert ".ogg" in payload or ".oga" in payload
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("image_first", [True, False])
+def test_mixed_album_sends_one_request_with_direct_topic(tmp_path, image_first):
+    async def run():
+        app = _build_app(tmp_path)
+        session = types.SimpleNamespace(id="s1", workdir=str(tmp_path))
+        app.manager.get = lambda *_: session
+        calls = []
+
+        async def stage(*args, **kwargs):
+            calls.append((args, kwargs))
+
+        app._stage_user_input = stage
+        app._flush_buffer = lambda *_: asyncio.sleep(0)
+        common = dict(chat_id=1, media_group_id="g", session_id="s1", session_uid=None,
+                      owner_chat_id=1, context=object(), direct_messages_topic_id=42)
+
+        async def image():
+            await app._add_media_group_image(**common, image_path="/image.jpg", caption="")
+
+        async def document():
+            await app._add_media_group_document(**common, block="document", caption="caption")
+        for add in ([image, document] if image_first else [document, image]):
+            await add()
+        await app._flush_media_group((1, "g"))
+        assert len(calls) == 1
+        assert calls[0][0][1] == "caption\n\ndocument"
+        assert calls[0][1]["image_paths"] == ["/image.jpg"]
+        assert calls[0][1]["dest"]["direct_messages_topic_id"] == 42
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["expired", "timer", "cancelled", "replaced", "moved", "valid"])
+def test_pending_upload_is_bound_before_download(tmp_path, change, monkeypatch):
+    async def run():
+        import time
+        from app.services.telegram_ui_scope import TelegramUiKey
+
+        app = _build_app(tmp_path)
+        session = types.SimpleNamespace(id="s1", workdir=str(tmp_path))
+        _install_authorized_route(app, session)
+        captured = _capture_staged_input(app)
+        key = TelegramUiKey.from_parts(1, None)
+        started = time.time()
+        clock = types.SimpleNamespace(time=lambda: started + 119)
+        monkeypatch.setattr("tg.file_upload_handler.time", clock)
+        pending = {"dir": str(tmp_path), "root": str(tmp_path), "expires_at": started + 120}
+        app.ui_state.files_pending_upload[key] = pending
+        ctx = _document_context(b"content")
+        original_get = ctx.bot.get_file
+
+        async def get_file(file_id):
+            result = await original_get(file_id)
+            if change == "expired":
+                clock.time = lambda: started + 122
+            elif change == "timer":
+                clock.time = lambda: started + 122
+                await app._files_upload_wait_expire(1, None, pending["expires_at"], ctx)
+                assert key not in app.ui_state.files_pending_upload
+            elif change == "cancelled":
+                app.ui_state.files_pending_upload.pop(key)
+            elif change == "replaced":
+                app.ui_state.files_pending_upload[key] = dict(pending)
+            elif change == "moved":
+                pending["dir"] = str(tmp_path / "other")
+            return result
+
+        ctx.bot.get_file = get_file
+        doc = types.SimpleNamespace(file_id="d", file_name="file.txt", file_size=7, mime_type="text/plain")
+        await app.on_document(_document_update(doc), ctx)
+        assert not captured["calls"]
+        assert (tmp_path / "file.txt").exists() == (change == "valid")
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["photo", "image_document"])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_image_reply_keeps_direct_topic(tmp_path, kind, grouped):
+    async def run():
+        app = _build_app(tmp_path)
+        session = types.SimpleNamespace(id="s1", workdir=str(tmp_path))
+        route = _install_authorized_route(app, session)
+        route.direct_messages_topic_id = 42
+        app.manager.get = lambda *_: session
+        calls = []
+
+        async def stage(*args, **kwargs):
+            calls.append(kwargs)
+
+        app._stage_user_input = stage
+        app._flush_buffer = lambda *_: asyncio.sleep(0)
+        ctx = _document_context(b"image")
+        item = types.SimpleNamespace(file_id="image", file_unique_id="unique", file_size=5,
+                                     file_name="image.jpg", mime_type="image/jpeg")
+        update = _document_update(item if kind == "image_document" else None,
+                                  media_group_id="group" if grouped else "")
+        if kind == "photo":
+            update.message.photo = [item]
+            await app.on_photo(update, ctx)
+        else:
+            await app.on_document(update, ctx)
+        if grouped:
+            await app._flush_media_group((1, "group"))
+        assert len(calls) == 1
+        assert calls[0]["dest"]["direct_messages_topic_id"] == 42
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fail_download", [False, True])
+@pytest.mark.parametrize("kind", ["document", "photo"])
+def test_album_waits_for_received_element_download(tmp_path, fail_download, kind):
+    async def run():
+        app = _build_app(tmp_path)
+        app.media_group_idle_sec = 0.02
+        session = types.SimpleNamespace(id="s1", workdir=str(tmp_path))
+        _install_authorized_route(app, session)
+        app.manager.get = lambda *_: session
+        captured = _capture_staged_input(app)
+
+        async def stage(_session, payload, _chat_id, _context, *, dest=None, image_paths=None):
+            captured["calls"].append({"payload": payload, "images": image_paths or []})
+
+        app._stage_user_input = stage
+        started = asyncio.Event()
+        release = asyncio.Event()
+        context = _document_context(b"first")
+
+        class SlowFile:
+            async def download_as_bytearray(self):
+                started.set()
+                await release.wait()
+                if fail_download:
+                    raise RuntimeError("download failed")
+                return bytearray(b"second")
+
+        original_get = context.bot.get_file
+
+        async def get_file(file_id):
+            return SlowFile() if file_id == "slow" else await original_get(file_id)
+
+        context.bot.get_file = get_file
+        first = types.SimpleNamespace(file_id="first", file_name="first.txt", file_size=5, mime_type="text/plain")
+        second = types.SimpleNamespace(file_id="slow", file_unique_id="second", file_name="second.txt",
+                                       file_size=6, mime_type="text/plain")
+        await app.on_document(_document_update(first, media_group_id="group"), context)
+        if kind == "photo":
+            update = _document_update(None, media_group_id="group")
+            update.message.photo = [second]
+            task = asyncio.create_task(app.on_photo(update, context))
+        else:
+            task = asyncio.create_task(app.on_document(_document_update(second, media_group_id="group"), context))
+        await started.wait()
+        await asyncio.sleep(0.06)
+        assert captured["calls"] == []
+        release.set()
+        await task
+        await asyncio.sleep(0.06)
+        assert len(captured["calls"]) == 1
+        assert "first" in captured["calls"][0]["payload"]
+        if kind == "document":
+            assert ("second" in captured["calls"][0]["payload"]) is not fail_download
+        else:
+            assert bool(captured["calls"][0]["images"]) is not fail_download
+        assert not app.media_group_downloads
+
+    asyncio.run(run())

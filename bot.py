@@ -239,6 +239,7 @@ class BotApp:
         self.input_dispatch_service = InputDispatchService(self, pending_input_ui=self.pending_input_ui)
         self.mode_runtime_registry: Dict[str, Any] = {}
         self.media_group_idle_sec: float = 20.0
+        self.media_group_downloads: dict[tuple[int, str], int] = {}
         self.services = AppServices(
             mode_dialogs=self.mode_dialogs,
             mode_tasks=self.mode_tasks,
@@ -2192,9 +2193,11 @@ class BotApp:
         context: ContextTypes.DEFAULT_TYPE,
         *,
         message_thread_id: Optional[int] = None,
+        pending: Optional[dict] = None,
+        target_dir: Optional[str] = None,
     ) -> bool:
         return await self._file_upload_handler._maybe_save_pending_uploaded_file(
-            chat_id, doc, data, context, message_thread_id=message_thread_id
+            chat_id, doc, data, context, message_thread_id=message_thread_id, pending=pending, target_dir=target_dir
         )
 
     async def on_photo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2237,6 +2240,8 @@ class BotApp:
         return removed
 
     async def _flush_media_group(self, key: tuple[int, str]) -> None:
+        if self.media_group_downloads.get(key):
+            return
         album = self.ui_state.media_group_images.pop(key, None)
         documents = self.ui_state.media_group_documents.pop(key, None)
         image_task = self.ui_state.media_group_tasks.pop(key, None)
@@ -2245,68 +2250,49 @@ class BotApp:
             if task and not task.done() and task is not asyncio.current_task():
                 task.cancel()
 
-        if album:
-            chat_id = int(album.get("chat_id") or 0)
-            session_id = str(album.get("session_id") or "")
-            session_uid = str(album.get("session_uid") or "")
-            owner_chat_id = int(album.get("owner_chat_id") or 0)
-            paths = list(album.get("paths") or [])
-            caption = str(album.get("caption") or "").strip()
-            context = album.get("context")
-            if chat_id and session_id and paths and context is not None:
-                session = self.manager.get(owner_chat_id, session_id) if owner_chat_id else None
-                if session is None and session_uid:
-                    session = self.manager.get_by_uid(session_uid)
-                if session is None:
-                    session = self.manager.get(chat_id, session_id)
-                if session:
-                    buffer_key = self.message_buffer_service._scope_buffer_key(session, chat_id)
-                    await self._flush_buffer(chat_id, session, context)
-                    await self._stage_user_input(
-                        session,
-                        caption,
-                        chat_id,
-                        context,
-                        dest=self.build_telegram_reply_dest(
-                            session,
-                            chat_id,
-                            user_id=(self.ui_state.message_buffer_user_id or {}).get(buffer_key),
-                        ),
-                        image_paths=paths,
-                    )
+        group = album or documents
+        if not group:
+            return
+        chat_id = int(group.get("chat_id") or 0)
+        session_id = str(group.get("session_id") or "")
+        session_uid = str(group.get("session_uid") or "")
+        owner_chat_id = int(group.get("owner_chat_id") or 0)
+        paths = list((album or {}).get("paths") or [])
+        blocks = [str(x) for x in (documents or {}).get("blocks", []) if str(x).strip()]
+        caption = str((album or {}).get("caption") or (documents or {}).get("caption") or "").strip()
+        context = group.get("context")
+        if not (chat_id and session_id and (paths or blocks) and context is not None):
+            return
+        session = self.manager.get(owner_chat_id, session_id) if owner_chat_id else None
+        if session is None and session_uid:
+            session = self.manager.get_by_uid(session_uid)
+        if session is None:
+            session = self.manager.get(chat_id, session_id)
+        if session:
+            buffer_key = self.message_buffer_service._scope_buffer_key(session, chat_id)
+            await self._flush_buffer(chat_id, session, context)
+            payload = "\n\n".join(part for part in [caption, *blocks] if part)
+            await self._stage_user_input(
+                session, payload, chat_id, context,
+                dest=self.build_telegram_reply_dest(
+                    session, chat_id,
+                    user_id=(self.ui_state.message_buffer_user_id or {}).get(buffer_key),
+                    direct_messages_topic_id=group.get("direct_messages_topic_id"),
+                ),
+                image_paths=paths or None,
+            )
 
-        if documents:
-            chat_id = int(documents.get("chat_id") or 0)
-            session_id = str(documents.get("session_id") or "")
-            session_uid = str(documents.get("session_uid") or "")
-            owner_chat_id = int(documents.get("owner_chat_id") or 0)
-            blocks = [str(x) for x in list(documents.get("blocks") or []) if str(x).strip()]
-            caption = str(documents.get("caption") or "").strip()
-            context = documents.get("context")
-            if chat_id and session_id and blocks and context is not None:
-                session = self.manager.get(owner_chat_id, session_id) if owner_chat_id else None
-                if session is None and session_uid:
-                    session = self.manager.get_by_uid(session_uid)
-                if session is None:
-                    session = self.manager.get(chat_id, session_id)
-                if session:
-                    buffer_key = self.message_buffer_service._scope_buffer_key(session, chat_id)
-                    await self._flush_buffer(chat_id, session, context)
-                    payload_parts = []
-                    if caption:
-                        payload_parts.append(caption)
-                    payload_parts.append("\n\n".join(blocks))
-                    await self._stage_user_input(
-                        session,
-                        "\n\n".join(payload_parts),
-                        chat_id,
-                        context,
-                        dest=self.build_telegram_reply_dest(
-                            session,
-                            chat_id,
-                            user_id=(self.ui_state.message_buffer_user_id or {}).get(buffer_key),
-                        ),
-                    )
+    def _schedule_album_flush(self, key: tuple[int, str]) -> None:
+        if self.media_group_downloads.get(key):
+            return
+        state = self.ui_state
+        if key not in state.media_group_images and key not in state.media_group_documents:
+            return
+        for tasks in (state.media_group_tasks, state.media_group_document_tasks):
+            task = tasks.pop(key, None)
+            if task and not task.done():
+                task.cancel()
+        state.media_group_tasks[key] = asyncio.create_task(self._media_group_wait_and_flush(key))
 
     async def _media_group_wait_and_flush(self, key: tuple[int, str]) -> None:
         try:
@@ -2327,6 +2313,7 @@ class BotApp:
         context: ContextTypes.DEFAULT_TYPE,
         image_path: str,
         caption: str,
+        direct_messages_topic_id: Optional[int] = None,
     ) -> None:
         key = (int(chat_id), str(media_group_id))
         album = self.ui_state.media_group_images.get(key)
@@ -2339,6 +2326,7 @@ class BotApp:
                 "paths": [],
                 "caption": "",
                 "context": context,
+                "direct_messages_topic_id": direct_messages_topic_id,
             }
             self.ui_state.media_group_images[key] = album
         album["session_id"] = str(session_id)
@@ -2348,10 +2336,7 @@ class BotApp:
         album["paths"].append(image_path)
         if caption and not album.get("caption"):
             album["caption"] = caption.strip()
-        old_task = self.ui_state.media_group_tasks.get(key)
-        if old_task and not old_task.done():
-            old_task.cancel()
-        self.ui_state.media_group_tasks[key] = asyncio.create_task(self._media_group_wait_and_flush(key))
+        self._schedule_album_flush(key)
 
     async def _add_media_group_document(
         self,
@@ -2364,6 +2349,7 @@ class BotApp:
         context: ContextTypes.DEFAULT_TYPE,
         block: str,
         caption: str,
+        direct_messages_topic_id: Optional[int] = None,
     ) -> None:
         key = (int(chat_id), str(media_group_id))
         group = self.ui_state.media_group_documents.get(key)
@@ -2376,6 +2362,7 @@ class BotApp:
                 "blocks": [],
                 "caption": "",
                 "context": context,
+                "direct_messages_topic_id": direct_messages_topic_id,
             }
             self.ui_state.media_group_documents[key] = group
         group["session_id"] = str(session_id)
@@ -2385,10 +2372,7 @@ class BotApp:
         group["blocks"].append(str(block))
         if caption and not group.get("caption"):
             group["caption"] = caption.strip()
-        old_task = self.ui_state.media_group_document_tasks.get(key)
-        if old_task and not old_task.done():
-            old_task.cancel()
-        self.ui_state.media_group_document_tasks[key] = asyncio.create_task(self._media_group_wait_and_flush(key))
+        self._schedule_album_flush(key)
 
     async def _store_image_bytes(
         self,
@@ -2454,6 +2438,8 @@ class BotApp:
         caption: str,
         chat_id: int,
         context: ContextTypes.DEFAULT_TYPE,
+        *,
+        direct_messages_topic_id: Optional[int] = None,
     ) -> None:
         image_path = await self._store_image_bytes(session, data, filename, chat_id, context)
         if not image_path:
@@ -2464,6 +2450,7 @@ class BotApp:
             chat_id,
             context,
             image_paths=[image_path],
+            dest=self.build_telegram_reply_dest(session, chat_id, direct_messages_topic_id=direct_messages_topic_id),
         )
 
     def _cleanup_image_dir(self, img_dir: str) -> None:

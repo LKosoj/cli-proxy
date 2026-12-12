@@ -24,7 +24,7 @@ def _run_app_js_harness(
     ssh_form_values: dict | None = None,
     click_ssh_save: bool = False,
     files_session_value: str | None = None,
-    click_files_apply: bool = False,
+    change_files_session: bool = False,
     click_first_file: bool = False,
     file_tree_items: list[dict] | None = None,
     file_read_payload: dict | None = None,
@@ -58,7 +58,7 @@ def _run_app_js_harness(
         const sshFormValues = __SSH_FORM_VALUES__;
         const clickSshSave = __CLICK_SSH_SAVE__;
         const filesSessionValue = __FILES_SESSION_VALUE__;
-        const clickFilesApply = __CLICK_FILES_APPLY__;
+        const changeFilesSession = __CHANGE_FILES_SESSION__;
         const clickFirstFile = __CLICK_FIRST_FILE__;
         const fileTreeItems = __FILE_TREE_ITEMS__;
         const fileReadPayload = __FILE_READ_PAYLOAD__;
@@ -128,6 +128,7 @@ def _run_app_js_harness(
             this.children = [];
             const optionCount = (this._innerHTML.match(/<option\b/g) || []).length;
             this.options = Array.from({ length: optionCount }, () => ({}));
+            this.selectedOptions = [];
           }
           get innerHTML() {
             return this._innerHTML;
@@ -462,12 +463,8 @@ def _run_app_js_harness(
             if (filesSessionValue) {
               const filesSession = document.getElementById("filesSession");
               filesSession.value = String(filesSessionValue);
-              if (clickFilesApply) {
-                const filesButton = document.getElementById("filesApply");
-                if (!filesButton || typeof filesButton.onclick !== "function") {
-                  throw new Error("files apply button handler missing");
-                }
-                filesButton.onclick();
+              if (changeFilesSession) {
+                await filesSession.onchange();
                 await wait(20);
               }
               if (clickFirstFile) {
@@ -843,8 +840,8 @@ def _run_app_js_harness(
         json.dumps(files_session_value, ensure_ascii=False),
     )
     script = script.replace(
-        "__CLICK_FILES_APPLY__",
-        "true" if click_files_apply else "false",
+        "__CHANGE_FILES_SESSION__",
+        "true" if change_files_session else "false",
     )
     script = script.replace(
         "__CLICK_FIRST_FILE__",
@@ -1134,6 +1131,10 @@ def _run_scheduler_app_js_harness(
             if (method === "GET") {
               return jsonResponse(schedulerPayload);
             }
+            if (path.endsWith("/run_now") && schedulerPayload.jobs?.length) {
+              schedulerPayload.jobs[0].last_status = "error";
+              schedulerPayload.jobs[0].last_error = "Не удалось запустить режим";
+            }
             return jsonResponse({ ok: true, job: schedulerPayload.jobs?.[0] || null, event: schedulerPayload.jobs?.[0] || null });
           }
           return jsonResponse({});
@@ -1289,6 +1290,7 @@ def _run_scheduler_app_js_harness(
               selectedSessionUid: String(session.value || ""),
               selectedPayload: String(payload.value || ""),
               selectedJobCount: jobList.children.length,
+              jobMeta: document.getElementById("schedulerSelectedMeta").textContent,
               schedulerStatus: String(document.getElementById("schedulerStatus").textContent || ""),
               createBody: lastSchedulerBody("./api/v1/scheduler/jobs"),
               updateBody: lastSchedulerBody("./api/v1/scheduler/jobs/update"),
@@ -1851,7 +1853,7 @@ def test_miniapp_app_js_files_tab_uses_its_own_session_selector() -> None:
             },
         },
         files_session_value="thread:1:77",
-        click_files_apply=True,
+        change_files_session=True,
         wait_before_interval_ms=0,
         run_interval=False,
     )
@@ -2215,6 +2217,7 @@ def test_miniapp_app_js_scheduler_selected_job_actions_keep_project_scope() -> N
 
     assert payload["tabActive"] is True
     assert payload["selectedJobCount"] == 1
+    assert "Не удалось запустить режим" in payload["jobMeta"]
     assert payload["runNowBody"] == {"project_slug": "alpha", "job_id": "job-alpha"}
 
 
@@ -2566,7 +2569,7 @@ def test_miniapp_app_js_editor_download_button_uses_current_open_file() -> None:
         },
         click_action="editorDownload",
         files_session_value="thread:1:55",
-        click_files_apply=True,
+        change_files_session=True,
         click_first_file=True,
         file_tree_items=[
             {
@@ -2590,7 +2593,8 @@ def test_miniapp_app_js_editor_download_button_uses_current_open_file() -> None:
         run_interval=False,
     )
 
-    assert payload["editorPath"] == "notes.txt"
+    assert payload["editorPath"].endswith("notes.txt")
+    assert "thread:1:55" in payload["editorPath"]
     assert any("./api/files/read?path=notes.txt&session_uid=thread%3A1%3A55" in item for item in payload["fetchCalls"])
     assert payload["alerts"] == []
 

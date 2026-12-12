@@ -10,6 +10,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 import yaml
 
+from app.events.bus import ModeLaunchCompletedEvent, ScheduledJobEvent
 from bot import BotApp
 from app.services.actor_identity import miniapp_actor_id
 from config import (
@@ -229,6 +230,34 @@ def test_miniapp_scheduler_routes_crud_and_run_now_for_owned_project(tmp_path) -
             assert persisted.last_status == "manual"
             assert persisted.last_error == ""
             assert persisted.run_count == 1
+
+            received = []
+
+            async def delay_delivery(event):
+                received.append(event)
+                await asyncio.Event().wait()
+
+            cfg.scheduler.job_timeout_sec = 1
+            unsubscribe = app.system_event_bus.subscribe(ScheduledJobEvent, delay_delivery)
+            try:
+                delayed = await client.post(
+                    "/api/v1/scheduler/jobs/run_now",
+                    headers=headers,
+                    json={"project_slug": "alpha", "job_id": job_id},
+                )
+                assert delayed.status == 200
+                assert (await delayed.json())["event"]["status"] == "timeout"
+                listing = await client.get("/api/v1/scheduler/jobs?project_slug=alpha", headers=headers)
+                timed_out = (await listing.json())["jobs"][0]
+                assert timed_out["last_status"] == "timeout"
+                assert timed_out["last_error"]
+            finally:
+                unsubscribe()
+            await app.system_event_bus.publish(ModeLaunchCompletedEvent(
+                origin="scheduler", correlation_id=received[0].correlation_id,
+                status="dispatched", payload={"job_id": job_id},
+            ))
+            assert app.scheduler_service.get_job(owner_id=1, job_id=job_id).last_status == "timeout"
 
             delete_resp = await client.post(
                 "/api/v1/scheduler/jobs/delete",

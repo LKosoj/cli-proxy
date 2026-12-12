@@ -972,7 +972,7 @@ async def test_thread_photo_routes_to_mapped_session(tmp_path) -> None:
         assert call["session_id"] == session_two.id
         assert call["prompt"] == "photo-caption"
         assert call["chat_id"] == -100777000111
-        assert call["dest"] == {}
+        assert call["dest"]["message_thread_id"] == 202
         assert call["image_path"] is None
         assert len(call["image_paths"]) == 1
     finally:

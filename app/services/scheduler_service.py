@@ -4,7 +4,7 @@ import asyncio
 import copy
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Mapping, Optional
 from zoneinfo import ZoneInfo
@@ -103,34 +103,33 @@ class CronSchedule:
             timezone=zone,
         )
 
-    def matches(self, dt: datetime) -> bool:
-        weekday_value = (dt.weekday() + 1) % 7
+    def _matches_date(self, dt: datetime) -> bool:
+        if not self.month.matches(dt.month):
+            return False
         day_matches = self.day.matches(dt.day)
-        weekday_matches = self.weekday.matches(weekday_value)
-        if self.day.is_wildcard and self.weekday.is_wildcard:
-            day_filter_matches = True
-        elif self.day.is_wildcard:
-            day_filter_matches = weekday_matches
-        elif self.weekday.is_wildcard:
-            day_filter_matches = day_matches
-        else:
-            day_filter_matches = day_matches or weekday_matches
-        return (
-            self.minute.matches(dt.minute)
-            and self.hour.matches(dt.hour)
-            and self.month.matches(dt.month)
-            and day_filter_matches
-        )
+        weekday_matches = self.weekday.matches((dt.weekday() + 1) % 7)
+        if self.day.is_wildcard:
+            return weekday_matches
+        if self.weekday.is_wildcard:
+            return day_matches
+        return day_matches or weekday_matches
+
+    def matches(self, dt: datetime) -> bool:
+        return self._matches_date(dt) and self.hour.matches(dt.hour) and self.minute.matches(dt.minute)
 
     def next_after(self, current_ts: float) -> float:
         cursor = datetime.fromtimestamp(float(current_ts), tz=self.timezone)
         cursor = cursor.replace(second=0, microsecond=0)
         if cursor.timestamp() <= float(current_ts):
             cursor += timedelta(minutes=1)
-        for _ in range(366 * 24 * 60 * 2):
-            if self.matches(cursor):
+        end = cursor + timedelta(days=366 * 8)
+        while cursor < end:
+            if not self._matches_date(cursor):
+                cursor = (cursor + timedelta(days=1)).replace(hour=0, minute=0)
+            elif self.hour.matches(cursor.hour) and self.minute.matches(cursor.minute):
                 return float(cursor.timestamp())
-            cursor += timedelta(minutes=1)
+            else:
+                cursor += timedelta(minutes=1)
         raise SchedulerValidationError(f"cron expression has no upcoming run: {self.raw}")
 
 
@@ -206,6 +205,7 @@ class SchedulerService:
         self._time_fn = time_fn or __import__("time").time
         self._runner_task: asyncio.Task[None] | None = None
         self._dispatch_semaphore = asyncio.Semaphore(max(1, int(self._config.max_concurrent_jobs or 1)))
+        self._active_dispatches: dict[str, str] = {}
         self._mode_launch_unsubscribe: Any = None
         self._ensure_mode_launch_subscription()
 
@@ -255,8 +255,15 @@ class SchedulerService:
                 continue
             normalized = record
             if float(record.next_run_at or 0.0) <= 0.0:
-                schedule = self._parse_cron(record.cron)
-                next_run = schedule.next_after(current)
+                try:
+                    schedule = self._parse_cron(record.cron)
+                    next_run = schedule.next_after(current)
+                except Exception as exc:
+                    self._logger.exception("scheduler job restore failed job_id=%s", record.job_id)
+                    self._repository.update_runtime_status(
+                        job_id=record.job_id, last_status="error", last_error=str(exc),
+                    )
+                    continue
                 self._repository.upsert_job(
                     job_id=record.job_id,
                     job_name=record.job_name,
@@ -525,30 +532,72 @@ class SchedulerService:
             scheduled_for=current,
         )
         self._log_emitted_event(event)
-        await self._event_bus.publish(event)
+        if not await self._publish_event(event):
+            event = replace(event, status="timeout")
         return event
 
     async def run_due_jobs(self, *, now: float | None = None) -> list[ScheduledJobEvent]:
         current = float(self._time_fn() if now is None else now)
-        due = self._repository.list_due_jobs(
-            as_of=current,
-            limit=max(1, int(self._config.max_concurrent_jobs or 1)),
-        )
+        due = self._repository.list_due_jobs(as_of=current)
         if not due:
             return []
         results = await asyncio.gather(
-            *(self._dispatch_due_job(record, current) for record in due),
+            *(self._dispatch_due_job_safe(record, current) for record in due),
             return_exceptions=False,
         )
         return [event for event in results if event is not None]
 
     async def _run_loop(self) -> None:
-        try:
+        pending: dict[str, asyncio.Task] = {}
+        async with asyncio.TaskGroup() as group:
             while True:
-                await self.run_due_jobs()
-                await asyncio.sleep(max(1, int(self._config.tick_interval_sec or 60)))
-        except asyncio.CancelledError:
-            raise
+                try:
+                    current = float(self._time_fn())
+                    for record in self._repository.list_due_jobs(as_of=current):
+                        if record.job_id in pending:
+                            continue
+                        task = group.create_task(self._dispatch_due_job_safe(record, current))
+                        pending[record.job_id] = task
+                        task.add_done_callback(lambda _, key=record.job_id: pending.pop(key))
+                except Exception:
+                    self._logger.exception("scheduler cycle failed")
+                await asyncio.sleep(min(
+                    max(1, int(self._config.tick_interval_sec or 60)),
+                    max(1, int(self._config.misfire_grace_sec or 0) // 2),
+                ))
+
+    async def _dispatch_due_job_safe(
+        self, record: ScheduledJobRecord, current: float,
+    ) -> Optional[ScheduledJobEvent]:
+        try:
+            return await self._dispatch_due_job(record, current)
+        except Exception as exc:
+            self._logger.exception("scheduler job failed job_id=%s", record.job_id)
+            try:
+                self._repository.update_runtime_status(
+                    job_id=record.job_id, last_status="error", last_error=str(exc),
+                )
+            except Exception:
+                self._logger.exception("scheduler could not record failure job_id=%s", record.job_id)
+            return None
+
+    async def _publish_event(self, event: ScheduledJobEvent) -> bool:
+        self._active_dispatches[event.job_id] = event.correlation_id
+        try:
+            await asyncio.wait_for(
+                self._event_bus.publish(event), timeout=self._config.job_timeout_sec,
+            )
+        except asyncio.TimeoutError:
+            if self._active_dispatches.get(event.job_id) == event.correlation_id:
+                self._repository.update_runtime_status(
+                    job_id=event.job_id, last_status="timeout",
+                    last_error=f"Job dispatch timed out after {self._config.job_timeout_sec} seconds",
+                )
+            return False
+        finally:
+            if self._active_dispatches.get(event.job_id) == event.correlation_id:
+                del self._active_dispatches[event.job_id]
+        return True
 
     async def _dispatch_due_job(
         self,
@@ -567,8 +616,8 @@ class SchedulerService:
                 next_run_at=next_run,
                 scheduled_for=next_run,
                 fired_at=current if publish_event else None,
-                last_status="triggered" if publish_event else "idle",
-                last_error="",
+                last_status="triggered" if publish_event else "skipped",
+                last_error="" if publish_event else f"Missed scheduled time by {misfire_delta:.0f} seconds",
                 increment_run_count=bool(publish_event),
             )
             if not updated:
@@ -580,7 +629,8 @@ class SchedulerService:
                 return None
             event = self._build_event(refreshed, status="triggered", scheduled_for=due_at)
             self._log_emitted_event(event)
-            await self._event_bus.publish(event)
+            if not await self._publish_event(event):
+                return replace(event, status="timeout")
             return event
 
     def _parse_cron(self, cron: str) -> CronSchedule:
@@ -733,6 +783,9 @@ class SchedulerService:
         payload = dict(event.payload or {})
         job_id = str(payload.get("job_id") or "").strip()
         if not job_id:
+            return
+        # Обработчик шины может завершиться уже после истечения времени ожидания.
+        if event.correlation_id and self._active_dispatches.get(job_id) != event.correlation_id:
             return
         status = str(event.status or "").strip()
         result = dict(event.result or {})

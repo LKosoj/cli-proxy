@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import os
 import time
+from contextlib import contextmanager
 
 from telegram import Update, Message
 from telegram.ext import ContextTypes
@@ -708,6 +709,22 @@ class MessageProcessor:
             **buffer_kwargs,
         )
 
+    @contextmanager
+    def _receiving_album_item(self, chat_id: int, media_group_id: str):
+        if not media_group_id:
+            yield
+            return
+        key = (chat_id, media_group_id)
+        downloads = self.bot_app.media_group_downloads
+        downloads[key] = downloads.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            downloads[key] -= 1
+            if not downloads[key]:
+                del downloads[key]
+                self.bot_app._schedule_album_flush(key)
+
     async def process_document(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         audio = getattr(update.message, "audio", None) or getattr(update.message, "voice", None)
         self._log_inbound(update, kind="audio" if audio else "document")
@@ -731,113 +748,119 @@ class MessageProcessor:
             )
             filename = f"audio{extension}"
         lower = filename.lower()
-        try:
-            file_obj = await context.bot.get_file(doc.file_id)
-            data = await file_obj.download_as_bytearray()
-        except Exception as e:
-            logging.exception(f"tool failed {str(e)}")
-            await self.bot_app._send_message(context, text=t("msg.files.download_failed", lang, e=e), **reply_kwargs)
-            return
-        if update.message.document and await self.bot_app._maybe_save_pending_uploaded_file(
-            route_ui_chat_id,
-            doc,
-            data,
-            context,
-            message_thread_id=route_thread_id,
-        ):
-            return
-        session = route.session if route is not None else None
-        if session is None:
-            session = await self._resolve_session(
-                update,
+        upload_key = self._ui_key(route_ui_chat_id, route_thread_id)
+        pending_upload = self.bot_app.ui_state.files_pending_upload.get(upload_key) if update.message.document else None
+        upload_dir = pending_upload.get("dir") if pending_upload else None
+        media_group_id = str(getattr(update.message, "media_group_id", "") or "").strip()
+        with self._receiving_album_item(route_ui_chat_id, media_group_id):
+            try:
+                file_obj = await context.bot.get_file(doc.file_id)
+                data = await file_obj.download_as_bytearray()
+            except Exception as e:
+                logging.exception(f"tool failed {str(e)}")
+                await self.bot_app._send_message(context, text=t("msg.files.download_failed", lang, e=e), **reply_kwargs)
+                return
+            if pending_upload and await self.bot_app._maybe_save_pending_uploaded_file(
+                route_ui_chat_id,
+                doc,
+                data,
                 context,
-                owner_chat_id=owner_chat_id,
-                reply_chat_id=route_ui_chat_id,
-                message_thread_id=route_thread_id,
-                session_uid=route_session_uid,
-                auto_create=True,
-            )
-        if not session:
-            logger.info("inbound document dropped: session not resolved chat_id=%s thread_id=%s", route_ui_chat_id, route_thread_id)
-            return
-        if lower.endswith(".png") or lower.endswith(".jpg") or lower.endswith(".jpeg") or (doc.mime_type or "").startswith("image/"):
-            if doc.file_size and doc.file_size > self.bot_app.config.defaults.image_max_mb * 1024 * 1024:
-                await self.bot_app._send_message(
+                message_thread_id=route_thread_id, pending=pending_upload, target_dir=upload_dir,
+            ):
+                return
+            session = route.session if route is not None else None
+            if session is None:
+                session = await self._resolve_session(
+                    update,
                     context,
-                    text=t("msg.files.image_too_large", lang, n=self.bot_app.config.defaults.image_max_mb),
-                    **reply_kwargs,
+                    owner_chat_id=owner_chat_id,
+                    reply_chat_id=route_ui_chat_id,
+                    message_thread_id=route_thread_id,
+                    session_uid=route_session_uid,
+                    auto_create=True,
+                )
+            if not session:
+                logger.info("inbound document dropped: session not resolved chat_id=%s thread_id=%s", route_ui_chat_id, route_thread_id)
+                return
+            if lower.endswith(".png") or lower.endswith(".jpg") or lower.endswith(".jpeg") or (doc.mime_type or "").startswith("image/"):
+                if doc.file_size and doc.file_size > self.bot_app.config.defaults.image_max_mb * 1024 * 1024:
+                    await self.bot_app._send_message(
+                        context,
+                        text=t("msg.files.image_too_large", lang, n=self.bot_app.config.defaults.image_max_mb),
+                        **reply_kwargs,
+                    )
+                    return
+                caption = (update.message.caption or "").strip()
+                if media_group_id:
+                    await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id, exclude_media_group_id=media_group_id)
+                    image_path = await self.bot_app._store_image_bytes(session, data, filename or "image.jpg", route_ui_chat_id, context)
+                    if image_path:
+                        await self.bot_app._add_media_group_image(
+                            chat_id=route_ui_chat_id,
+                            media_group_id=media_group_id,
+                            session_id=session.id,
+                            session_uid=getattr(getattr(session, "conversation_scope", None), "session_uid", None),
+                            owner_chat_id=owner_chat_id,
+                            context=context,
+                            image_path=image_path,
+                            caption=caption, direct_messages_topic_id=route_direct_topic_id,
+                        )
+                    return
+                await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id)
+                await self.bot_app._flush_buffer(route_ui_chat_id, session, context)
+                await self.bot_app._handle_image_bytes(
+                    session, data, filename or "image.jpg", caption, route_ui_chat_id, context,
+                    direct_messages_topic_id=route_direct_topic_id,
                 )
                 return
+            actual_size = len(data)
             caption = (update.message.caption or "").strip()
-            media_group_id = str(getattr(update.message, "media_group_id", "") or "").strip()
+            display_name = filename or "attachment.txt"
+            inline_text = not audio and lower.endswith((".txt", ".md", ".rst", ".log"))
+            if not inline_text or actual_size > TEXT_DOCUMENT_INLINE_LIMIT_BYTES:
+                attachment_path = await self.bot_app._store_attachment_bytes(
+                    session,
+                    data,
+                    display_name,
+                    route_ui_chat_id,
+                    context,
+                )
+                if not attachment_path:
+                    return
+                block = f"===== Вложение: {display_name} =====\n\n{self._attachment_ref(session, attachment_path)}"
+            else:
+                content = data.decode("utf-8", errors="replace")
+                block = f"===== Вложение: {display_name} =====\n\n{content}"
             if media_group_id:
                 await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id, exclude_media_group_id=media_group_id)
-                image_path = await self.bot_app._store_image_bytes(session, data, filename or "image.jpg", route_ui_chat_id, context)
-                if image_path:
-                    await self.bot_app._add_media_group_image(
-                        chat_id=route_ui_chat_id,
-                        media_group_id=media_group_id,
-                        session_id=session.id,
-                        session_uid=getattr(getattr(session, "conversation_scope", None), "session_uid", None),
-                        owner_chat_id=owner_chat_id,
-                        context=context,
-                        image_path=image_path,
-                        caption=caption,
-                    )
+                await self.bot_app._add_media_group_document(
+                    chat_id=route_ui_chat_id,
+                    media_group_id=media_group_id,
+                    session_id=session.id,
+                    session_uid=getattr(getattr(session, "conversation_scope", None), "session_uid", None),
+                    owner_chat_id=owner_chat_id,
+                    context=context,
+                    block=block,
+                    caption=caption, direct_messages_topic_id=route_direct_topic_id,
+                )
                 return
             await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id)
             await self.bot_app._flush_buffer(route_ui_chat_id, session, context)
-            await self.bot_app._handle_image_bytes(session, data, filename or "image.jpg", caption, route_ui_chat_id, context)
-            return
-        actual_size = len(data)
-        caption = (update.message.caption or "").strip()
-        media_group_id = str(getattr(update.message, "media_group_id", "") or "").strip()
-        display_name = filename or "attachment.txt"
-        inline_text = not audio and lower.endswith((".txt", ".md", ".rst", ".log"))
-        if not inline_text or actual_size > TEXT_DOCUMENT_INLINE_LIMIT_BYTES:
-            attachment_path = await self.bot_app._store_attachment_bytes(
+            payload = "\n\n".join([caption, block]) if caption else block
+            await self.bot_app._stage_user_input(
                 session,
-                data,
-                display_name,
+                payload,
                 route_ui_chat_id,
                 context,
-            )
-            if not attachment_path:
-                return
-            block = f"===== Вложение: {display_name} =====\n\n{self._attachment_ref(session, attachment_path)}"
-        else:
-            content = data.decode("utf-8", errors="replace")
-            block = f"===== Вложение: {display_name} =====\n\n{content}"
-        if media_group_id:
-            await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id, exclude_media_group_id=media_group_id)
-            await self.bot_app._add_media_group_document(
-                chat_id=route_ui_chat_id,
-                media_group_id=media_group_id,
-                session_id=session.id,
-                session_uid=getattr(getattr(session, "conversation_scope", None), "session_uid", None),
-                owner_chat_id=owner_chat_id,
-                context=context,
-                block=block,
-                caption=caption,
-            )
-            return
-        await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id)
-        await self.bot_app._flush_buffer(route_ui_chat_id, session, context)
-        payload = "\n\n".join([caption, block]) if caption else block
-        await self.bot_app._stage_user_input(
-            session,
-            payload,
-            route_ui_chat_id,
-            context,
-            dest=self._reply_dest(
-                session,
-                route_ui_chat_id,
-                user_id=(getattr(self.bot_app, "message_buffer_user_id", {}) or {}).get(
-                    self.bot_app.message_buffer_service._scope_buffer_key(session, route_ui_chat_id)
+                dest=self._reply_dest(
+                    session,
+                    route_ui_chat_id,
+                    user_id=(getattr(self.bot_app, "message_buffer_user_id", {}) or {}).get(
+                        self.bot_app.message_buffer_service._scope_buffer_key(session, route_ui_chat_id)
+                    ),
+                    direct_messages_topic_id=route_direct_topic_id,
                 ),
-                direct_messages_topic_id=route_direct_topic_id,
-            ),
-        )
+            )
 
     async def process_photo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         self._log_inbound(update, kind="photo")
@@ -847,6 +870,7 @@ class MessageProcessor:
         lang = resolve_user_lang(self.bot_app.config, chat_id=owner_chat_id)
         route_ui_chat_id = int(getattr(route, "reply_chat_id", ui_chat_id) or ui_chat_id)
         route_thread_id = getattr(route, "message_thread_id", None) if route is not None else None
+        route_direct_topic_id = getattr(route, "direct_messages_topic_id", None) if route is not None else None
         route_session_uid = str(getattr(route, "session_uid", "") or "").strip() or None
         self.bot_app.metrics.inc("messages")
         photos = update.message.photo or []
@@ -873,31 +897,35 @@ class MessageProcessor:
                 **reply_kwargs,
             )
             return
-        try:
-            file_obj = await context.bot.get_file(photo.file_id)
-            data = await file_obj.download_as_bytearray()
-        except Exception as e:
-            logging.exception(f"tool failed {str(e)}")
-            await self.bot_app._send_message(context, text=t("msg.files.image_download_failed", lang, e=e), **reply_kwargs)
-            return
-        caption = (update.message.caption or "").strip()
-        filename = f"{photo.file_unique_id}.jpg"
         media_group_id = str(getattr(update.message, "media_group_id", "") or "").strip()
-        if media_group_id:
-            await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id, exclude_media_group_id=media_group_id)
-            image_path = await self.bot_app._store_image_bytes(session, data, filename, route_ui_chat_id, context)
-            if image_path:
-                await self.bot_app._add_media_group_image(
-                    chat_id=route_ui_chat_id,
-                    media_group_id=media_group_id,
-                    session_id=session.id,
-                    session_uid=getattr(getattr(session, "conversation_scope", None), "session_uid", None),
-                    owner_chat_id=owner_chat_id,
-                    context=context,
-                    image_path=image_path,
-                    caption=caption,
-                )
-            return
-        await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id)
-        await self.bot_app._flush_buffer(route_ui_chat_id, session, context)
-        await self.bot_app._handle_image_bytes(session, data, filename, caption, route_ui_chat_id, context)
+        with self._receiving_album_item(route_ui_chat_id, media_group_id):
+            try:
+                file_obj = await context.bot.get_file(photo.file_id)
+                data = await file_obj.download_as_bytearray()
+            except Exception as e:
+                logging.exception(f"tool failed {str(e)}")
+                await self.bot_app._send_message(context, text=t("msg.files.image_download_failed", lang, e=e), **reply_kwargs)
+                return
+            caption = (update.message.caption or "").strip()
+            filename = f"{photo.file_unique_id}.jpg"
+            if media_group_id:
+                await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id, exclude_media_group_id=media_group_id)
+                image_path = await self.bot_app._store_image_bytes(session, data, filename, route_ui_chat_id, context)
+                if image_path:
+                    await self.bot_app._add_media_group_image(
+                        chat_id=route_ui_chat_id,
+                        media_group_id=media_group_id,
+                        session_id=session.id,
+                        session_uid=getattr(getattr(session, "conversation_scope", None), "session_uid", None),
+                        owner_chat_id=owner_chat_id,
+                        context=context,
+                        image_path=image_path,
+                        caption=caption, direct_messages_topic_id=route_direct_topic_id,
+                    )
+                return
+            await self.bot_app._flush_media_groups_for_chat(route_ui_chat_id)
+            await self.bot_app._flush_buffer(route_ui_chat_id, session, context)
+            await self.bot_app._handle_image_bytes(
+                session, data, filename, caption, route_ui_chat_id, context,
+                direct_messages_topic_id=route_direct_topic_id,
+            )

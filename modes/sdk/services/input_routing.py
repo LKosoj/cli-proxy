@@ -15,6 +15,7 @@ from .mode_registry import ModeRegistryService
 
 CliFallbackFn = Callable[[Any, str, int, Any], Awaitable[None]]
 logger = logging.getLogger(__name__)
+IMAGE_ANALYSIS_FAILED = object()
 
 
 def _session_active_cli_name(session: Any) -> str:
@@ -416,7 +417,7 @@ class ModeInputRoutingService:
                         dest=prepared_dest,
                         text=str(exc or "Не удалось проанализировать изображения."),
                     )
-                    return None
+                    return IMAGE_ANALYSIS_FAILED
                 prepared_text = self._compose_mode_image_text(
                     text=prepared_text,
                     analysis=analysis,

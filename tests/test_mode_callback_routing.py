@@ -31,7 +31,7 @@ class _FakeQuery:
         self.message = _FakeMessage()
         self.from_user = types.SimpleNamespace(id=42)
 
-    async def answer(self) -> None:
+    async def answer(self, *args, **kwargs) -> None:
         return None
 
 
@@ -90,6 +90,7 @@ class _FakeBotApp:
             active_ask_question_by_chat={},
             dirs_mode={},
             pending={},
+            pending_prompt_messages={TelegramUiKey.from_parts(1): 10},
         )
         self.mode_callback_router = ModeCallbackRouterService(
             mode_registry=self.mode_registry_service,
@@ -796,7 +797,7 @@ def test_take_pending_input_requeues_while_running_and_recovers_after_signal_cle
         assert app.handled_user_inputs == []
         assert edited[-1] == "Сессия занята. Переношу ввод в очередь."
         assert InputDispatchService.pending_head(app.ui_state.pending, ui_key) is not None
-        assert app.sent[-1] == (1, InputDispatchService.queue_confirm_prompt_text())
+        assert app.sent[-1][0] == 1 and app.sent[-1][1].startswith(InputDispatchService.queue_confirm_prompt_text())
 
         if signal_name == "busy":
             session.busy = False
@@ -805,6 +806,7 @@ def test_take_pending_input_requeues_while_running_and_recovers_after_signal_cle
         elif signal_name == "tick":
             tick_state["active"] = False
 
+        update.callback_query.message.message_id = app.ui_state.pending_prompt_messages[ui_key]
         await handler.handle_callback(update, context=object())
 
         assert edited[-1] == "Взято в работу."
@@ -1606,7 +1608,7 @@ def test_send_current_tmux_callback_keeps_pending_when_session_disappears():
     assert reread_calls == [(session, True)]
     assert pending.action == InputDispatchService.PENDING_ACTION_QUEUE_CONFIRM
     assert edited[-1] == "Не удалось отправить сообщение в текущую tmux-сессию. Сообщение сохранено."
-    assert app.sent[-1] == (1, InputDispatchService.queue_confirm_prompt_text())
+    assert app.sent[-1][0] == 1 and app.sent[-1][1].startswith(InputDispatchService.queue_confirm_prompt_text())
 
 
 def test_send_current_tmux_callback_rejects_text_while_choice_menu_is_open(monkeypatch):
@@ -1745,7 +1747,7 @@ def test_queue_input_callback_consumes_pending_head_only():
     assert isinstance(rest, deque)
     assert len(rest) == 1
     assert rest[0].text == "second"
-    assert app.sent[-1] == (1, "В очереди уже есть сообщение. Что сделать с новым вводом?")
+    assert "Ввод: second" in app.sent[-1][1]
 
 
 def test_queue_input_callback_enqueues_before_dispatch_when_session_is_idle():
@@ -1856,12 +1858,11 @@ def test_queue_input_callback_purges_stale_pending_before_live_item():
     update = types.SimpleNamespace(callback_query=_FakeQuery("queue_input"))
     asyncio.run(handler.handle_callback(update, context=object()))
 
-    assert edited["text"] == "Ввод поставлен в очередь."
-    assert len(session.queue) == 1
-    assert session.queue[0]["text"] == "live"
-    assert session.queue[0]["dest"] == {"kind": "telegram", "chat_id": 1}
-    assert session.queue[0]["queue_id"]
-    assert TelegramUiKey.from_parts(1) not in app.ui_state.pending
+    assert edited["text"] == "Сессия уже закрыта."
+    assert session.queue == []
+    pending = InputDispatchService.pending_head(app.ui_state.pending, TelegramUiKey.from_parts(1))
+    assert pending.text == "live"
+    assert "Ввод: live" in app.sent[-1][1]
 
 
 def test_queue_input_callback_purges_all_stale_pending_when_session_is_missing():
@@ -1962,7 +1963,7 @@ def test_queue_input_callback_resolves_live_session_by_session_runtime_uid():
     asyncio.run(handler.handle_callback(update, context=object()))
 
     assert edited["text"] == "Ввод поставлен в очередь."
-    assert app.manager.lookups == [session_runtime_uid(session)]
+    assert app.manager.lookups and all(uid == session_runtime_uid(session) for uid in app.manager.lookups)
     assert len(session.queue) == 1
     assert session.queue[0]["text"] == "live"
     assert session.queue[0]["dest"] == {"kind": "telegram", "chat_id": 1}
@@ -2160,6 +2161,144 @@ def test_cancel_current_callback_cancels_mode_tasks_by_session_runtime_uid():
 
     assert edited["text"] == "Текущая генерация прервана. Ввод отброшен."
     assert interrupt_calls == ["interrupt"]
-    assert app.manager.lookups == [session_runtime_uid(session)]
+    assert app.manager.lookups and all(uid == session_runtime_uid(session) for uid in app.manager.lookups)
     assert cancel_calls == [(session_runtime_uid(session), 0.2)]
     assert TelegramUiKey.from_parts(1) not in app.ui_state.pending
+
+
+def test_old_pending_button_does_not_consume_next_shown_input():
+    async def run():
+        session = types.SimpleNamespace(
+            id="s1", active_mode="echo", busy=True, queue=[], run_lock=asyncio.Lock(),
+            is_active_by_tick=lambda: False,
+            conversation_scope=types.SimpleNamespace(session_uid="forum:-100777000111:101"),
+        )
+        app = _FakeBotApp(session)
+        dispatch = app.input_dispatch_service
+        ui_key = TelegramUiKey.from_parts(1)
+        first = dispatch._build_pending_input(
+            session=session, text="same", chat_id=1, dest={"kind": "telegram", "chat_id": 1},
+            image_path=None, image_paths=None, action=InputDispatchService.PENDING_ACTION_CONFIRM,
+        )
+        second = dispatch._build_pending_input(
+            session=session, text="same", chat_id=1, dest={"kind": "telegram", "chat_id": 1},
+            image_path=None, image_paths=None, action=InputDispatchService.PENDING_ACTION_CONFIRM,
+        )
+        app.ui_state.pending[ui_key] = deque([first, second])
+        await dispatch._show_pending_prompt(ui_key=ui_key, pending_input=first, chat_id=1, context=object(), session=session)
+        old_id = app.ui_state.pending_prompt_messages[ui_key]
+        query = _FakeQuery("queue_input")
+        query.message.message_id = old_id
+        handler = CallbackHandler(app)
+        handler._edit_msg = lambda *_a, **_kw: asyncio.sleep(0, result=True)
+        await handler.handle_callback(types.SimpleNamespace(callback_query=query), object())
+        assert len(session.queue) == 1
+        assert app.ui_state.pending_prompt_messages[ui_key] != old_id
+        await handler.handle_callback(types.SimpleNamespace(callback_query=query), object())
+        assert len(session.queue) == 1
+        assert InputDispatchService.pending_head(app.ui_state.pending, ui_key) is second
+
+    asyncio.run(run())
+
+
+def test_take_pending_shows_next_session():
+    async def run():
+        first_session = types.SimpleNamespace(
+            id="s1", busy=False, queue=[], run_lock=asyncio.Lock(), is_active_by_tick=lambda: False,
+            conversation_scope=types.SimpleNamespace(session_uid="first"),
+        )
+        second_session = types.SimpleNamespace(
+            id="s2", busy=False, queue=[], run_lock=asyncio.Lock(), is_active_by_tick=lambda: False,
+            conversation_scope=types.SimpleNamespace(session_uid="second"),
+        )
+        app = _FakeBotApp(first_session)
+        app.manager.get_by_uid = lambda uid: {"first": first_session, "second": second_session}.get(uid)
+        dispatch = app.input_dispatch_service
+        ui_key = TelegramUiKey.from_parts(1)
+        inputs = [dispatch._build_pending_input(
+            session=session, text=text, chat_id=1, dest={"kind": "telegram", "chat_id": 1},
+            image_path=None, image_paths=None, action=InputDispatchService.PENDING_ACTION_CONFIRM,
+        ) for session, text in [(first_session, "first"), (second_session, "second")]]
+        app.ui_state.pending[ui_key] = deque(inputs)
+        await dispatch._show_pending_prompt(ui_key=ui_key, pending_input=inputs[0], chat_id=1, context=object(), session=first_session)
+        query = _FakeQuery("take_pending_input")
+        query.message.message_id = app.ui_state.pending_prompt_messages[ui_key]
+        handler = CallbackHandler(app)
+        handler._edit_msg = lambda *_a, **_kw: asyncio.sleep(0, result=True)
+        await handler.handle_callback(types.SimpleNamespace(callback_query=query), object())
+        assert app.handled_user_inputs[0]["text"] == "first"
+        assert "Ввод: second" in app.sent[-1][1]
+        assert app.ui_state.pending_prompt_messages[ui_key] != query.message.message_id
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("action,method", [
+    ("queue_input", "append_queue_item"), ("queue_append_pending", "append_pending_to_queue_tail"),
+])
+def test_failed_queue_action_shows_pending_again(monkeypatch, action, method):
+    async def run():
+        session = types.SimpleNamespace(
+            id="s1", busy=True, queue=[{"text": "old", "dest": {"chat_id": 1}}],
+            run_lock=asyncio.Lock(), is_active_by_tick=lambda: False,
+            conversation_scope=types.SimpleNamespace(session_uid="first"),
+        )
+        app = _FakeBotApp(session)
+        dispatch = app.input_dispatch_service
+        ui_key = TelegramUiKey.from_parts(1)
+        pending = dispatch._build_pending_input(
+            session=session, text="detail", chat_id=1, dest={"kind": "telegram", "chat_id": 1},
+            image_path=None, image_paths=None, action=InputDispatchService.PENDING_ACTION_QUEUE_CHOICE,
+        )
+        app.ui_state.pending[ui_key] = deque([pending])
+        await dispatch._show_pending_prompt(ui_key=ui_key, pending_input=pending, chat_id=1, context=object(), session=session)
+        query = _FakeQuery(action)
+        query.message.message_id = app.ui_state.pending_prompt_messages[ui_key]
+        monkeypatch.setattr(InputDispatchService, method, lambda *_args, **_kwargs: False)
+        handler = CallbackHandler(app)
+        handler._edit_msg = lambda *_a, **_kw: asyncio.sleep(0, result=True)
+        await handler.handle_callback(types.SimpleNamespace(callback_query=query), object())
+        assert InputDispatchService.pending_head(app.ui_state.pending, ui_key) is pending
+        assert app.ui_state.pending_prompt_messages[ui_key] != query.message.message_id
+        assert "Ввод: detail" in app.sent[-1][1]
+
+    asyncio.run(run())
+
+
+def test_repeated_tmux_button_during_send_runs_once():
+    async def run():
+        session = types.SimpleNamespace(
+            id="s1", busy=True, queue=[], run_lock=asyncio.Lock(), is_active_by_tick=lambda: False,
+            conversation_scope=types.SimpleNamespace(session_uid="first"),
+        )
+        app = _FakeBotApp(session)
+        dispatch = app.input_dispatch_service
+        ui_key = TelegramUiKey.from_parts(1)
+        pending = dispatch._build_pending_input(
+            session=session, text="input", chat_id=1, dest={"kind": "telegram", "chat_id": 1},
+            image_path=None, image_paths=None, action=InputDispatchService.PENDING_ACTION_TMUX_QUEUE_CONFIRM,
+        )
+        app.ui_state.pending[ui_key] = deque([pending])
+        await dispatch._show_pending_prompt(ui_key=ui_key, pending_input=pending, chat_id=1, context=object(), session=session)
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def send(*args):
+            calls.append(args)
+            entered.set()
+            await release.wait()
+
+        dispatch.send_pending_to_active_tmux = send
+        dispatch.choice_menu_blocking_text = lambda *_a: asyncio.sleep(0, result="")
+        query = _FakeQuery("send_current_tmux")
+        query.message.message_id = app.ui_state.pending_prompt_messages[ui_key]
+        handler = CallbackHandler(app)
+        handler._edit_msg = lambda *_a, **_kw: asyncio.sleep(0, result=True)
+        task = asyncio.create_task(handler.handle_callback(types.SimpleNamespace(callback_query=query), object()))
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await handler.handle_callback(types.SimpleNamespace(callback_query=query), object())
+        release.set()
+        await task
+        assert len(calls) == 1
+
+    asyncio.run(run())

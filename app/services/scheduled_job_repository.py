@@ -417,13 +417,16 @@ class ScheduledJobRepository:
                     cursor = conn.execute(
                         f"""
                         UPDATE {self.TABLE_NAME}
-                        SET next_run_at = ?, scheduled_for = ?, updated_at = ?
+                        SET next_run_at = ?, scheduled_for = ?, updated_at = ?,
+                            last_status = COALESCE(?, last_status), last_error = COALESCE(?, last_error)
                         WHERE job_id = ? AND enabled = 1 AND next_run_at = ?
                         """,
                         (
                             float(next_run_at),
                             float(scheduled_for),
                             float(time.time()),
+                            last_status,
+                            last_error,
                             token_job_id,
                             float(expected_next_run_at),
                         ),

@@ -348,7 +348,7 @@ scheduler:
   tick_interval_sec: 60  # Poll interval between scheduler wakeups; lower means faster trigger latency.
   max_concurrent_jobs: 1  # Max simultaneous job executions emitted by the scheduler service.
   job_timeout_sec: 3600  # Safety timeout for one job emission pipeline before it is treated as failed.
-  misfire_grace_sec: 30  # Allowed lateness window before a missed cron fire is skipped.
+  misfire_grace_sec: 60  # Allowed lateness window before a missed cron fire is skipped.
 
 security:
   rate_limits:

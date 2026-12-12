@@ -303,7 +303,7 @@ class SchedulerConfigModel(ConfigModel):
     tick_interval_sec: PositiveInt = 60
     max_concurrent_jobs: Annotated[int, Field(ge=1)] = 1
     job_timeout_sec: PositiveInt = 3600
-    misfire_grace_sec: NonNegativeInt = 30
+    misfire_grace_sec: NonNegativeInt = 60
 
 
 class SecurityRateLimitPolicyConfigModel(ConfigModel):

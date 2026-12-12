@@ -641,7 +641,7 @@ def config_schema() -> Dict[str, Any]:
                     "tick_interval_sec": {
                         "type": "int",
                         "required": True,
-                        "description": "Scheduler poll interval in seconds.",
+                        "description": "Maximum scheduler poll interval in seconds.",
                     },
                     "max_concurrent_jobs": {
                         "type": "int",
@@ -651,7 +651,7 @@ def config_schema() -> Dict[str, Any]:
                     "job_timeout_sec": {
                         "type": "int",
                         "required": True,
-                        "description": "Max scheduler job runtime in seconds.",
+                        "description": "Maximum wait for job dispatch in seconds.",
                     },
                     "misfire_grace_sec": {
                         "type": "int",

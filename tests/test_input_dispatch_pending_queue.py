@@ -166,7 +166,9 @@ async def test_stage_user_input_sends_pending_input_decision_through_adapter() -
     assert decisions == [
         {
             "action": InputDispatchService.PENDING_ACTION_CONFIRM,
-            "text": InputDispatchService.take_in_work_prompt_text(),
+            "text": (InputDispatchService.take_in_work_prompt_text() + "\n\n" + t(
+                "msg.input.context", "ru", name="s1", tool="", text="hello", busy="Нет", queue=0,
+            )),
             "payload": {
                 "pending_action": InputDispatchService.PENDING_ACTION_CONFIRM,
                 "session_id": "s1",
@@ -235,7 +237,7 @@ async def test_handle_cli_input_busy_without_queue_requires_queue_confirmation()
     assert session.queue == []
     assert pending_queue[0].text == "m1\n\nm2\n\nm3\n\nm4\n\nm5"
     assert int(metrics.get("queued", 0)) == 5
-    assert all(msg == InputDispatchService.queue_confirm_prompt_text() for msg in sent)
+    assert all(msg.startswith(InputDispatchService.queue_confirm_prompt_text()) for msg in sent)
 
 
 @pytest.mark.asyncio
@@ -272,7 +274,7 @@ async def test_handle_cli_input_busy_without_queue_still_requires_confirmation_w
     assert pending_queue[0].text == "m1"
     assert session.queue == []
     assert int(metrics.get("queued", 0)) == 1
-    assert sent == [InputDispatchService.queue_confirm_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.queue_confirm_prompt_text())
 
 
 def _tmux_tool():
@@ -528,7 +530,7 @@ async def test_plain_tmux_prompt_still_accepts_text_while_busy(monkeypatch) -> N
     )
     assert pending is not None
     assert pending.text == "Какой статус?"
-    assert sent == [InputDispatchService.tmux_busy_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.tmux_busy_prompt_text())
 
 
 @pytest.mark.asyncio
@@ -591,7 +593,7 @@ async def test_busy_image_is_still_queued_when_other_field_is_open(monkeypatch) 
     pending_queue = bot_app.ui_state.pending.get(InputDispatchService._pending_ui_key(None, 1))
     assert isinstance(pending_queue, deque)
     assert pending_queue[0].text == "подпись"
-    assert sent == [InputDispatchService.queue_confirm_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.queue_confirm_prompt_text())
 
 
 @pytest.mark.asyncio
@@ -638,7 +640,7 @@ async def test_handle_cli_input_busy_active_tmux_offers_direct_send(
     )
     assert pending is not None
     assert pending.action == expected_action
-    assert sent == [InputDispatchService.tmux_busy_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.tmux_busy_prompt_text())
 
 
 @pytest.mark.asyncio
@@ -674,7 +676,7 @@ async def test_active_tmux_choice_follows_pane_availability(monkeypatch) -> None
     )
     assert pending is not None
     assert pending.action == InputDispatchService.PENDING_ACTION_TMUX_QUEUE_CONFIRM
-    assert sent == [InputDispatchService.tmux_busy_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.tmux_busy_prompt_text())
 
 
 @pytest.mark.asyncio
@@ -716,7 +718,7 @@ async def test_active_tmux_choice_is_offered_for_attachments(monkeypatch) -> Non
     )
     assert pending is not None
     assert pending.action == InputDispatchService.PENDING_ACTION_TMUX_QUEUE_CONFIRM
-    assert sent == [InputDispatchService.tmux_busy_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.tmux_busy_prompt_text())
 
 
 @pytest.mark.asyncio
@@ -815,7 +817,7 @@ async def test_stage_user_input_busy_requires_entry_confirmation_even_when_sessi
     assert pending_queue[0].text == "m1"
     assert pending_queue[0].action == InputDispatchService.PENDING_ACTION_CONFIRM
     assert session.queue == []
-    assert sent == [InputDispatchService.take_in_work_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.take_in_work_prompt_text())
 
 
 @pytest.mark.asyncio
@@ -835,6 +837,8 @@ async def test_stage_user_input_preserves_other_session_pending_in_same_thread()
     service = InputDispatchService(bot_app, pending_input_ui=_RecordingInputTransport(sent))
     session_a = SimpleNamespace(id="s1", busy=False, queue=[], is_active_by_tick=lambda: False, run_lock=asyncio.Lock())
     session_b = SimpleNamespace(id="s2", busy=False, queue=[], is_active_by_tick=lambda: False, run_lock=asyncio.Lock())
+
+    bot_app.manager = SimpleNamespace(get_by_uid=lambda uid: session_a if uid == "desktop:s1" else session_b)
 
     await service.stage_user_input(
         session_a,
@@ -857,7 +861,7 @@ async def test_stage_user_input_preserves_other_session_pending_in_same_thread()
         ("desktop:s1", "first"),
         ("desktop:s2", "second"),
     ]
-    assert sent == [InputDispatchService.take_in_work_prompt_text(), InputDispatchService.take_in_work_prompt_text()]
+    assert len(sent) == 2 and all("Ввод: first" in text for text in sent)
 
 
 @pytest.mark.asyncio
@@ -967,7 +971,7 @@ async def test_handle_cli_input_busy_preserves_image_paths_from_dest() -> None:
     assert pending.text == "caption"
     assert pending.image_paths == ["/tmp/a.png", "/tmp/b.png"]
     assert pending.dest["image_paths"] == ["/tmp/a.png", "/tmp/b.png"]
-    assert sent == [InputDispatchService.queue_confirm_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.queue_confirm_prompt_text())
 
 
 @pytest.mark.asyncio
@@ -1037,7 +1041,7 @@ async def test_handle_cli_input_running_signals_queue_then_recover_after_signal_
     assert pending.text == f"{signal_name}-queued"
     assert pending.action == InputDispatchService.PENDING_ACTION_QUEUE_CONFIRM
     assert started == []
-    assert sent == [InputDispatchService.queue_confirm_prompt_text()]
+    assert len(sent) == 1 and sent[0].startswith(InputDispatchService.queue_confirm_prompt_text())
     assert int(metrics.get("queued", 0)) == 1
 
     if signal_name == "busy":
