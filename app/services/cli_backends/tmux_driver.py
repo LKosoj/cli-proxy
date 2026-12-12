@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import grp
 import os
 import pwd
 import signal
@@ -12,6 +13,10 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
+
+
+WORKGROUP = "cli-proxy-workgroup"
+_ROOT_PREFIX = ("setpriv", f"--regid={WORKGROUP}", "--keep-groups")
 
 
 class TmuxDriverError(RuntimeError):
@@ -28,6 +33,8 @@ class TmuxCommandResult:
 def wrap_user_command(argv: list[str], *, user: Optional[str] = None) -> list[str]:
     if not user:
         return list(argv)
+    if user == "root":
+        argv = [*_ROOT_PREFIX, *argv]
     return ["su", "-", user, "-c", shlex.join(argv)]
 
 
@@ -39,6 +46,11 @@ def resolve_user_identity(user: Optional[str]) -> tuple[int, int] | None:
         record = pwd.getpwnam(name)
     except KeyError as exc:
         raise TmuxDriverError(f"tmux user not found: {name}") from exc
+    if name == "root":
+        try:
+            return record.pw_uid, grp.getgrnam(WORKGROUP).gr_gid
+        except KeyError as exc:
+            raise TmuxDriverError(f"tmux group not found: {WORKGROUP}") from exc
     return int(record.pw_uid), int(record.pw_gid)
 
 
@@ -127,6 +139,9 @@ class TmuxDriver:
         env_args: list[str] = []
         for key, value in (env or {}).items():
             env_args.extend(["-e", f"{key}={value}"])
+        # Уже работающий сервер tmux запускает панели со своей прежней группой.
+        if self.user == "root":
+            command = [*_ROOT_PREFIX, *command]
         await self.run(
             "new-session",
             "-d",

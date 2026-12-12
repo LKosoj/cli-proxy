@@ -668,10 +668,13 @@ def _ensure_shared_runtime_permissions(paths: dict[str, str], *, user: str) -> N
     _chmod_or_ignore(runtime_dir.parent.parent.parent, stat.S_IXGRP | stat.S_IXOTH)
     for current in (runtime_dir.parent.parent, runtime_dir.parent, runtime_dir):
         current.mkdir(parents=True, exist_ok=True)
-        _chown_chmod_for_user(current, uid=uid, gid=gid, mode=stat.S_IRWXU)
+        # Общие родители сессий root и Claude должны сохранять наследование группы.
+        if user != "root" and current != runtime_dir and stat.S_IMODE(current.stat().st_mode) == 0o2770:
+            continue
+        _chown_chmod_for_user(current, uid=uid, gid=gid, mode=0o2770 if user == "root" else 0o700)
     pane_log = Path(paths["pane_log"])
     pane_log.touch(exist_ok=True)
-    _chown_chmod_for_user(pane_log, uid=uid, gid=gid, mode=stat.S_IRUSR | stat.S_IWUSR)
+    _chown_chmod_for_user(pane_log, uid=uid, gid=gid, mode=0o660 if user == "root" else 0o600)
 
 
 def _ensure_private_runtime_permissions(paths: dict[str, str]) -> None:
@@ -1437,20 +1440,23 @@ class TmuxExecutionBackend:
             return {}
 
     @staticmethod
-    def _write_state(paths: dict[str, str], payload: dict[str, Any]) -> None:
-        Path(paths["runtime_dir"]).mkdir(parents=True, exist_ok=True)
-        tmp = f"{paths['state_path']}.tmp"
+    def _write_runtime_json(path: str, payload: dict[str, Any]) -> None:
+        directory = Path(path).parent
+        directory.mkdir(parents=True, exist_ok=True)
+        tmp = f"{path}.tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
+            if stat.S_IMODE(directory.stat().st_mode) == 0o2770:
+                os.fchmod(handle.fileno(), 0o660)
             json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
-        os.replace(tmp, paths["state_path"])
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _write_state(paths: dict[str, str], payload: dict[str, Any]) -> None:
+        TmuxExecutionBackend._write_runtime_json(paths["state_path"], payload)
 
     @staticmethod
     def _write_last_request(paths: dict[str, str], payload: dict[str, Any]) -> None:
-        Path(paths["runtime_dir"]).mkdir(parents=True, exist_ok=True)
-        tmp = f"{paths['last_request_path']}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
-        os.replace(tmp, paths["last_request_path"])
+        TmuxExecutionBackend._write_runtime_json(paths["last_request_path"], payload)
 
     @staticmethod
     def _read_last_request(paths: dict[str, str]) -> dict[str, Any]:

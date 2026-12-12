@@ -4792,6 +4792,24 @@ async def test_tmux_backend_preserves_busy_existing_session_when_prompt_is_not_r
     assert driver.loaded_prompt_path is None
 
 
+def test_root_tmux_runtime_uses_workgroup(tmp_path, monkeypatch):
+    paths = tmux_backend_module.tmux_runtime_paths(_session(tmp_path))
+    runtime = Path(paths["runtime_dir"])
+    runtime.mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr("grp.getgrnam", lambda name: SimpleNamespace(gr_gid=1234))
+    monkeypatch.setattr(os, "chown", lambda path, uid, gid: calls.append((path, uid, gid)))
+    tmux_backend_module._ensure_shared_runtime_permissions(paths, user="root")
+    for directory in (runtime.parent.parent, runtime.parent, runtime):
+        assert (directory, 0, 1234) in calls
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o2770
+    assert (Path(paths["pane_log"]), 0, 1234) in calls
+    TmuxExecutionBackend._write_state(paths, {})
+    TmuxExecutionBackend._write_last_request(paths, {})
+    for key in ("pane_log", "state_path", "last_request_path"):
+        assert stat.S_IMODE(os.stat(paths[key]).st_mode) == 0o660
+
+
 @pytest.mark.asyncio
 async def test_tmux_backend_prepares_runtime_permissions_for_su_user(tmp_path, monkeypatch):
     driver = FakeTmuxDriver()

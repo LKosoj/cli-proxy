@@ -86,6 +86,22 @@ def test_wrap_user_command_uses_su_without_losing_argv_boundaries() -> None:
     assert "tmux send-keys -t pane 'hello world'" == wrapped[4]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cli", ["codex", "grok", "agy"])
+async def test_root_tmux_sets_workgroup_for_server_and_pane(cli, monkeypatch):
+    driver = TmuxDriver(user="root")
+    calls = []
+
+    async def run(*args):
+        calls.append(args)
+
+    monkeypatch.setattr(driver, "run", run)
+    await driver.new_session("sess", workdir="/work", command=[cli, "two words"])
+    prefix = ("setpriv", "--regid=cli-proxy-workgroup", "--keep-groups")
+    assert driver.command("list-sessions")[-1] == " ".join((*prefix, "tmux", "list-sessions"))
+    assert calls[0][-5:] == (*prefix, cli, "two words")
+
+
 def test_write_prompt_temp_uses_user_only_permissions(tmp_path) -> None:
     path = write_prompt_temp(str(tmp_path), "secret prompt")
 
