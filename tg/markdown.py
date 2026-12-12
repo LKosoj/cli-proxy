@@ -10,13 +10,13 @@ from telegram import MessageEntity as TelegramMessageEntity
 _MDV2_SPECIALS = r"_*[]()~`>#+-=|{}.!\\"
 _MDV2_RE = re.compile(r"([_*\[\]()~`>#+\-=|{}.!\\])")
 _LOCAL_PATH_LINK_RE = re.compile(
-    r"\[([^\]\n]+)\]\(((?:file://(?:localhost)?/|/(?!/))[^)\n]+)\)"
+    r"!?\[([^\]\n]+)\]\(((?:file://(?:localhost)?/|sandbox:/(?!/)|/(?!/))[^)\n]+)\)"
 )
 
 
 def normalize_local_path_links(text: str) -> str:
     """
-    Convert local workspace markdown links (`/...` and `file:///...`) to plain
+    Convert local workspace markdown links (`/...`, `file:///...`, `sandbox:/...`) to plain
     inline code + visible path form.
 
     Telegram MarkdownV2 and Rich Messages hide or reject local paths and
@@ -33,6 +33,8 @@ def normalize_local_path_links(text: str) -> str:
             path = unquote(raw_target[len("file://localhost"):])
         elif raw_target.startswith("file:///"):
             path = unquote(raw_target[len("file://"):])
+        elif raw_target.startswith("sandbox:/"):
+            path = unquote(raw_target[len("sandbox:"):])
         else:
             path = raw_target
         if not label or label == path:

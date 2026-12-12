@@ -892,6 +892,23 @@ def test_normalize_local_path_links_handles_file_urls_and_keeps_web_links() -> N
     assert all(entity.type != "text_link" for entity in entities)
 
 
+def test_sandbox_links_preserve_telegram_formatting() -> None:
+    raw = (
+        "## Итог\n**Готово**\n"
+        "[План](sandbox:/mnt/data/plan.md)\n"
+        "![Снимок](sandbox:/mnt/data/results.png)"
+    )
+    assert normalize_local_path_links(raw) == (
+        "## Итог\n**Готово**\n"
+        "`План` (/mnt/data/plan.md)\n"
+        "`Снимок` (/mnt/data/results.png)"
+    )
+    plain, entities = to_telegram_entities(raw)
+    assert "sandbox:" not in plain
+    assert any(entity.type == "bold" for entity in entities)
+    assert all(entity.type != "text_link" for entity in entities)
+
+
 def test_send_rich_message_and_draft_expand_file_urls(tmp_path) -> None:
     async def _run():
         app = _build_transport_test_app(tmp_path)
