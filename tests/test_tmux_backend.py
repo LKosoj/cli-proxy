@@ -6021,6 +6021,49 @@ async def test_other_answer_is_submitted_automatically_with_monitor_running(tmp_
 
 
 @pytest.mark.asyncio
+async def test_answered_questions_screen_is_submitted_without_buttons(tmp_path, monkeypatch):
+    driver = FakeTmuxDriver()
+    backend = TmuxExecutionBackend(driver=driver, poll_interval_sec=0.01, quiet_timeout_sec=30)
+    session = _session(tmp_path)
+    session.config = SimpleNamespace(defaults=SimpleNamespace(assistant_preview_enabled=True))
+    session._preserve_tmux_on_shutdown = True
+    paths = _activate_tmux(backend, session, driver)
+    confirmation = (
+        "Мой совет: формат «Сравнение вариантов».\n"
+        "Questions: Формат (answered), Название (answered)\n"
+        "Формат: Сравнение (Recommended)\n"
+        "Название: Квадрант Gartner\n"
+        "y. Submit answers\n"
+        "n. Cancel\n"
+        "Enter y/n:\n"
+        "esc to cancel\n"
+    )
+
+    async def capture(_target):
+        return confirmation
+
+    driver.capture_pane = capture
+    monkeypatch.setattr(backend, "_build_transcript_reader", lambda *_args: None)
+    request = tmux_backend_module.TmuxRecoveryRequest(
+        request_id="s46", started_at=time.time(), offset=0,
+        prompt="", dest={"kind": "telegram", "chat_id": 42}, observe=True,
+    )
+    monitor = asyncio.create_task(backend.recover(session, request))
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if driver.sent_key_sequences:
+                break
+        assert driver.sent_key_sequences == [(paths["pane_target"], ("y", "Enter"))]
+        assert session._tmux_choice_text == ""
+        await asyncio.sleep(0.05)
+        assert driver.sent_key_sequences == [(paths["pane_target"], ("y", "Enter"))]
+    finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cli_name", _TRANSCRIPT_CLIS)
 async def test_transcript_menu_example_does_not_hold_cli_turn(tmp_path, monkeypatch, cli_name):
     driver = FakeTmuxDriver()

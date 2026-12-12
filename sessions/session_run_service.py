@@ -144,6 +144,41 @@ def _answer_confirm_lines(text: str) -> List[str]:
     return lines
 
 
+def _confirm_option_label(line: str) -> str:
+    return line.strip().lower().lstrip("❯▶►▌»").lstrip()
+
+
+def _is_fully_answered_questions_line(line: str) -> bool:
+    """Строка «Questions: А (answered), Б (answered)»: каждый пункт уже выбран."""
+
+    stripped = line.strip()
+    if not stripped.lower().startswith("questions:"):
+        return False
+    headers = [part.strip() for part in stripped.split(":", 1)[1].split(",") if part.strip()]
+    return bool(headers) and all(part.lower().endswith("(answered)") for part in headers)
+
+
+def _has_marked_review_selection(lines: List[str]) -> bool:
+    """Старый экран сверки: после «Review your answers» есть «→ выбранный ответ»."""
+
+    seen_review = False
+    for line in lines:
+        if line.strip().lower() == "review your answers":
+            seen_review = True
+            continue
+        if seen_review and re.match(r"→[ \t]+\S", line.strip()):
+            return True
+    return False
+
+
+def _submit_answers_footer(lines: List[str]) -> bool:
+    return (
+        len(lines) >= 2
+        and _confirm_option_label(lines[-2]) == "y. submit answers"
+        and _confirm_option_label(lines[-1]) == "n. cancel"
+    )
+
+
 def _is_answer_confirm(text: str) -> bool:
     """Экран Claude «подтвердите ответы»: y/n под заголовком сверки.
 
@@ -152,12 +187,29 @@ def _is_answer_confirm(text: str) -> bool:
     """
 
     lines = _answer_confirm_lines(str(text or "").lower())
-    if len(lines) < 3:
+    if not _submit_answers_footer(lines):
         return False
-    return (
-        lines[-2].strip().lstrip("❯▶►▌»").lstrip() == "y. submit answers"
-        and lines[-1].strip().lstrip("❯▶►▌»").lstrip() == "n. cancel"
-        and any(line.strip() in {"review your answers", "ready to submit your answers?"} for line in lines[:-2])
+    head = lines[:-2]
+    return any(
+        line.strip() in {"review your answers", "ready to submit your answers?"}
+        for line in head
+    ) or any(_is_fully_answered_questions_line(line) for line in head)
+
+
+def _is_claude_selected_answer_review(text: str) -> bool:
+    """Ответы уже выбраны, Claude ждёт только y или n. Такой экран подтверждаем сами.
+
+    Старый кадр показывает «Review your answers» и «→ ответ».
+    Новый кадр Claude Code помечает каждый пункт «(answered)» и стрелку не рисует.
+    Экран без выбранных ответов («Ready to submit?») остаётся кнопками.
+    """
+
+    lines = _answer_confirm_lines(str(text or ""))
+    if not _submit_answers_footer(lines):
+        return False
+    head = lines[:-2]
+    return _has_marked_review_selection(head) or any(
+        _is_fully_answered_questions_line(line) for line in head
     )
 
 

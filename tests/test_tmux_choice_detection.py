@@ -1,6 +1,6 @@
 import pytest
 
-from sessions.session_run_service import SessionRunService
+from sessions.session_run_service import SessionRunService, _is_claude_selected_answer_review
 
 
 def test_working_status_is_not_a_choice_question() -> None:
@@ -433,6 +433,87 @@ def test_claude_choice_prompt_with_trailing_esc_hint_line_is_recognized() -> Non
         "Do you want to proceed?",
         ["1. Yes", "2. No"],
     )
+
+
+def _claude_answered_questions_frame() -> str:
+    # Claude Code 2.1: после выбора всех пунктов нет «Review your answers» и «→».
+    # Внизу остаётся подтверждение y/n и подсказка Esc.
+    return (
+        "Мой совет: формат «Сравнение вариантов».\n"
+        "Questions: Формат (answered), Название (answered)\n"
+        "Формат: Сравнение (Recommended)\n"
+        "Название: Квадрант Gartner\n"
+        "y. Submit answers\n"
+        "n. Cancel\n"
+        "Enter y/n:\n"
+        "esc to cancel\n"
+    )
+
+
+def test_old_review_with_arrow_is_still_auto_confirmed() -> None:
+    text = (
+        "Questions: Действие (answered)\n"
+        "Review your answers\n"
+        "> Что сделать?\n"
+        "→ Мой ответ\n"
+        "y. Submit answers\n"
+        "n. Cancel\n"
+        "Answer y or n.\n"
+        "Enter y/n:\n"
+        "Esc to cancel · ctrl+x r to report unwanted prompt\n"
+    )
+
+    assert _is_claude_selected_answer_review(text) is True
+
+
+def test_answered_questions_screen_is_confirmed_automatically() -> None:
+    text = _claude_answered_questions_frame()
+
+    assert _is_claude_selected_answer_review(text) is True
+    assert SessionRunService._is_cli_choice_question(text) is True
+    question, options = SessionRunService._parse_cli_choice_question(text)
+    assert "Сравнение (Recommended)" in question
+    assert "Квадрант Gartner" in question
+    assert options == ["y. Submit answers", "n. Cancel"]
+
+
+def test_unfinished_questions_screen_is_not_auto_confirmed() -> None:
+    text = (
+        "Questions: Формат (answered), Название\n"
+        "> Какое название дать выпуску?\n"
+        "1. Квадрант Gartner\n"
+        "2. Управление данными\n"
+        "Select with numbers [1-2]. Then Enter to submit or Escape to cancel:\n"
+    )
+
+    assert _is_claude_selected_answer_review(text) is False
+    assert SessionRunService._is_cli_choice_question(text) is True
+
+
+def test_review_without_selection_stays_a_button_question() -> None:
+    text = (
+        "Review your answers\n"
+        "Ready to submit your answers?\n"
+        "y. Submit answers\n"
+        "n. Cancel\n"
+        "Enter y/n:\n"
+    )
+
+    assert _is_claude_selected_answer_review(text) is False
+    assert SessionRunService._is_cli_choice_question(text) is True
+    assert SessionRunService._parse_cli_choice_question(text)[1] == ["y. Submit answers", "n. Cancel"]
+
+
+def test_folder_trust_is_not_an_answer_review() -> None:
+    text = (
+        "y. Yes, I trust this folder\n"
+        "n. No, exit\n"
+        "Enter y/n:\n"
+        "Enter to confirm · Esc to cancel\n"
+    )
+
+    assert _is_claude_selected_answer_review(text) is False
+    assert SessionRunService._is_cli_choice_question(text) is False
 
 
 def test_claude_multi_select_and_confirm_with_trailing_esc_hint_are_recognized() -> None:
