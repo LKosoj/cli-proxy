@@ -123,7 +123,10 @@ def _is_choice_trailing_hint(line: str) -> bool:
     """Строка горячих клавиш под футером меню выбора Claude."""
 
     lowered = line.strip().lower()
-    return lowered == "esc to cancel" or lowered.startswith(("esc to cancel ·", "esc to cancel •"))
+    if lowered == "esc to cancel" or lowered.startswith(("esc to cancel ·", "esc to cancel •")):
+        return True
+    # Новый кадр пишет «ctrl+x … · esc to cancel», старый — наоборот.
+    return "ctrl+x" in lowered and lowered.endswith("esc to cancel")
 
 
 def _strip_choice_trailing_hints(lines: List[str]) -> List[str]:

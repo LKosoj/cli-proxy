@@ -418,6 +418,29 @@ def test_menu_example_above_cli_input_prompt_is_not_waiting_for_choice() -> None
     assert not SessionRunService._is_cli_choice_question(text)
 
 
+def test_bash_permission_with_ctrl_x_hint_first_is_a_choice() -> None:
+    # Живой кадр s46: курсора на «1. Yes» нет, подсказка начинается с ctrl+x.
+    text = (
+        "Permission Required: Bash command\n"
+        "> Run shell command\n"
+        "> rm $D/${n}_$p.speech.wav\n"
+        "> Dangerous rm operation on possibly-empty variable path: $D/${n}_$p.speech.wav\n"
+        "⚠ Claude Code will automatically block this request in about 2 minutes, "
+        "to avoid holding up an unattended session\n"
+        "Do you want to proceed?\n"
+        "1. Yes\n"
+        "2. No\n"
+        "Select with numbers [1-2]. Then Enter to submit or Escape to cancel:\n"
+        "ctrl+x r to report unwanted prompt · esc to cancel\n"
+    )
+
+    assert SessionRunService._is_cli_choice_question(text) is True
+    question, options = SessionRunService._parse_cli_choice_question(text)
+    assert options == ["1. Yes", "2. No"]
+    assert "Do you want to proceed?" in question
+    assert "rm $D/${n}_$p.speech.wav" in question
+
+
 def test_claude_choice_prompt_with_trailing_esc_hint_line_is_recognized() -> None:
     text = (
         "ode can't follow the directory changes in this command, so it can't tell what that would remove\n"
