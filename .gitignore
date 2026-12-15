@@ -259,3 +259,7 @@ desktop_state.json
 *MagicMock*
 *.log*
 .cli-proxy/runtime/
+.cli-proxy/
+.specstory/
+reference/
+ref/
