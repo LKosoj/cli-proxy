@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from typing import Any, Dict, List
 
 from app.services.path_normalization import normalize_optional_state_path
@@ -195,6 +196,26 @@ def append_session_tick(
     except Exception:
         pass
 
+    if not getattr(session, "_batching_ticks", False):
+        _save_ticks(path, items)
+    return replaced
+
+
+@contextmanager
+def batch_session_ticks(session: Any):
+    """Сохранить историю один раз после синхронного разбора старых событий."""
+    before = getattr(session, "_ticks_cache", None)
+    session._batching_ticks = True
+    try:
+        yield
+    finally:
+        del session._batching_ticks
+        items = getattr(session, "_ticks_cache", None)
+        if items is not before:
+            _save_ticks(_history_path(session), items)
+
+
+def _save_ticks(path: str, items: List[Dict[str, Any]]) -> None:
     try:
         _write_atomic(path, items)
     except PermissionError:
@@ -202,7 +223,6 @@ def append_session_tick(
         logger.info("tick store permission denied path=%s", path)
     except Exception:
         logger.exception("tick store failed to append path=%s", path)
-    return replaced
 
 
 def clear_session_ticks(session: Any) -> None:

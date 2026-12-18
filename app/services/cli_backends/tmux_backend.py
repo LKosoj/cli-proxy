@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from app.services.assistant_preview_service import assistant_preview_enabled
 from app.services.logging_service import build_session_log_context
+from app.services.session_tick_history_store import batch_session_ticks
 from config import cli_workgroup
 from session import session_runtime_uid
 from utils.cli import resolve_env_value
@@ -295,6 +296,7 @@ class TmuxRecoveryRequest:
     # Чтение живого pane без своего запроса: конец хода относится к уже
     # доставленному ответу, поэтому завершать по нему наблюдение нельзя.
     observe: bool = False
+    replay_end: int | None = None
 
 
 def _session_uid(session: Any) -> str:
@@ -1718,6 +1720,7 @@ class TmuxExecutionBackend:
             request,
             started_at=float(payload.get("started_at") or request.started_at),
             transcript_locator=_transcript_locator_from_payload(payload),
+            replay_end=request.transcript_locator.start_offset if request.transcript_locator else None,
         )
 
     async def build_observe_request(
@@ -1872,8 +1875,14 @@ class TmuxExecutionBackend:
         last_status_assistant = ""
         update_activity = getattr(session, "_update_activity", None)
 
-        def report_activity(kind: str, text: str) -> None:
+        def remember_assistant(text: str) -> None:
             nonlocal last_status_assistant
+            last_status_assistant = text
+            session.last_assistant_text_value = text
+            session.last_assistant_text_ts = time.time()
+            session.last_output_ts = session.last_assistant_text_ts
+
+        def report_activity(kind: str, text: str) -> None:
             is_assistant = kind == "assistant_text"
             if is_assistant and (text == last_status_assistant or is_time_only_text(text)):
                 return
@@ -1886,10 +1895,7 @@ class TmuxExecutionBackend:
                 except Exception:
                     logger.exception("tmux status update failed request_id=%s kind=%s", request.request_id, kind)
             if is_assistant:
-                last_status_assistant = text
-                session.last_assistant_text_value = text
-                session.last_assistant_text_ts = time.time()
-                session.last_output_ts = session.last_assistant_text_ts
+                remember_assistant(text)
         # Один ответ на один показ. Пока экран не сменился, клавиши второй раз не шлём.
         folder_trust_sent = False
         answer_review_sent: Optional[bool] = None
@@ -1906,6 +1912,7 @@ class TmuxExecutionBackend:
         transcript_reader = None
         persisted_locator = request.transcript_locator
         last_transcript_size = 0
+        replay_end = request.replay_end
         transcript_path = None
 
         # Multi-transcript liveness tracking (main + Claude subagents).
@@ -2087,7 +2094,11 @@ class TmuxExecutionBackend:
                     last_transcript_mtime = os.path.getmtime(transcript_path)
                 if transcript_reader is not None:
                     try:
-                        transcript_update = await asyncio.to_thread(transcript_reader.poll)
+                        if replay_end is not None:
+                            transcript_update = await asyncio.to_thread(transcript_reader.poll, replay_end=replay_end)
+                            replay_end = None
+                        else:
+                            transcript_update = await asyncio.to_thread(transcript_reader.poll)
                     except Exception:
                         logger.exception(
                             "structured transcript reader failed session_id=%s request_id=%s",
@@ -2110,9 +2121,19 @@ class TmuxExecutionBackend:
                             last_transcript_change = time.time()
                         transcript_latest_text = transcript_update.assistant_text
                     transcript_thinking_text = str(transcript_update.thinking_text or "")
+                    if transcript_update.replayed_activity:
+                        with batch_session_ticks(session):
+                            for kind, text in transcript_update.replayed_activity:
+                                report_activity(kind, text)
                     activity = transcript_update.activity
                     for kind, text in activity:
                         report_activity(kind, text)
+                    # Ответ мог предшествовать всем сохранённым событиям.
+                    if (
+                        transcript_update.replayed_activity and not last_status_assistant
+                        and transcript_latest_text and not terminal_error and not is_time_only_text(transcript_latest_text)
+                    ):
+                        remember_assistant(transcript_latest_text)
                     if activity:
                         logger.info(
                             "tmux CLI activity request_id=%s events=%d kinds=%s",

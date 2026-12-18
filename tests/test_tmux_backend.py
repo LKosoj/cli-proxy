@@ -22,7 +22,7 @@ from app.services.cli_backends.terminal_screen import TerminalScreen
 from app.services.session_transfer.reader_claude import _project_key as _claude_project_key
 from app.services.session_transfer.reader_kimi import _workspace_key as _kimi_workspace_key
 from app.services.session_transfer.reader_qwen import _project_key_candidates as _qwen_project_keys
-from session import session_runtime_uid
+from session import Session, session_runtime_uid
 
 # Готовый экран Kimi Code 0.34.0: рамка ввода и статус-бар с индикатором контекста.
 KIMI_READY_PANE = "│ > │\n yolo  /work                                        context: 0%"
@@ -5604,6 +5604,55 @@ async def test_explicit_reread_reads_saved_reply_for_claude_and_codex(tmp_path, 
     assert request.transcript_locator.start_offset == 2
     background_request = await backend.build_observe_request(session)
     assert background_request.transcript_locator.start_offset == transcript.stat().st_size
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("notes_after_reply, new_reply", [(False, False), (True, False), (False, True)])
+async def test_codex_reread_writes_only_last_100_events_once(tmp_path, monkeypatch, notes_after_reply, new_reply):
+    from app.services import session_tick_history_store as ticks
+
+    driver = FakeTmuxDriver()
+    backend = TmuxExecutionBackend(driver=driver, poll_interval_sec=0.01, answer_idle_sec=0.05)
+    session = _session(tmp_path)
+    session.cli.active_cli = session.tool.name = "codex"
+    session.last_tick_value = ""
+    session.tick_seen = 0
+    session._update_activity = Session._update_activity.__get__(session)
+    paths = _activate_tmux(backend, session, driver)
+    transcript = _write_cli_transcript(cli="codex", workdir=session.workdir, session_id="thread", text="Итог")
+    records = [
+        json.dumps({"type": "event_msg", "payload": {"type": "agent_message", "message": f"Шаг {i:04d}"}})
+        for i in range(1000)
+    ]
+    records.append(transcript.read_text(encoding="utf-8").strip())
+    expected = [f"Шаг {i:04d}" for i in range(901, 1000)] + ["Итог"]
+    if notes_after_reply:
+        expected = [f"Заметка {i}" for i in range(100)]
+        records.append(json.dumps({
+            "type": "response_item", "payload": {"type": "reasoning", "summary": [{"text": t} for t in expected]},
+        }))
+    transcript.write_text("\n".join(records) + "\n", encoding="utf-8")
+    backend._write_last_request(paths, {
+        "request_id": "done", "started_at": time.time() - 120, "delivery_state": "delivered",
+        "transcript_provider": "codex", "transcript_path": str(transcript), "transcript_offset": 0,
+        "transcript_session_id": "thread",
+    })
+    writes = []
+    monkeypatch.setattr(ticks, "_write_atomic", lambda path, items: writes.append(list(items)))
+    request = await backend.build_reread_request(session)
+    if new_reply:
+        with transcript.open("a", encoding="utf-8") as stream:
+            for payload in (
+                {"type": "agent_message", "message": "Следующий шаг"},
+                {"type": "task_complete", "last_agent_message": "Новый итог"},
+            ):
+                stream.write(json.dumps({"type": "event_msg", "payload": payload}) + "\n")
+    result = await asyncio.wait_for(backend.recover(session, request), timeout=2)
+
+    assert result.text == session.last_assistant_text_value == ("Новый итог" if new_reply else "Итог")
+    assert [item["value"] for item in writes[0]] == expected
+    assert session.tick_seen == (102 if new_reply else 100)
+    assert [items[-1]["value"] for items in writes[1:]] == (["Следующий шаг", "Новый итог"] if new_reply else [])
 
 
 @pytest.mark.asyncio

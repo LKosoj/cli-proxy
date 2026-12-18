@@ -19,6 +19,7 @@ from app.services.cli_json_stream import (
     _tool_result_text,
     update_codex_subagents,
 )
+from app.services.session_tick_history_store import MAX_TICKS_PER_SESSION
 from app.services.session_transfer.reader_claude import _project_key as _claude_project_key
 from app.services.session_transfer.reader_kimi import _workspace_key as _kimi_workspace_key
 from app.services.session_transfer.reader_qwen import _project_key_candidates as _qwen_project_keys
@@ -68,6 +69,7 @@ class TranscriptPollResult:
     # Только события, прочитанные за этот опрос, в порядке журнала.
     activity: tuple[tuple[str, str], ...] = ()
     subagent_labels: tuple[str, ...] = ()
+    replayed_activity: tuple[tuple[str, str], ...] = ()
 
 
 def _claude_pending_count(record: dict[str, Any]) -> Optional[int]:
@@ -975,7 +977,7 @@ class CliTranscriptReader:
             self._gemini_seen.add(key)
             self._activity.append((kind, text))
 
-    def _read_new_records(self) -> None:
+    def _read_new_records(self, end_offset: int | None = None) -> None:
         if self.locator is None:
             return
         path = Path(self.locator.path)
@@ -985,7 +987,7 @@ class CliTranscriptReader:
                 self.cursor = self.locator.start_offset if self.locator.start_offset <= size else 0
             with path.open("rb") as handle:
                 handle.seek(self.cursor)
-                data = handle.read()
+                data = handle.read() if end_offset is None else handle.read(max(0, end_offset - self.cursor))
         except OSError:
             logger.debug("structured transcript read failed path=%s", path, exc_info=True)
             return
@@ -1078,15 +1080,20 @@ class CliTranscriptReader:
 
         return paths
 
-    def poll(self) -> TranscriptPollResult:
+    def poll(self, *, replay_end: int | None = None) -> TranscriptPollResult:
         if self.provider not in _SUPPORTED_PROVIDERS:
             return TranscriptPollResult()
         self._activity.clear()
         if self.locator is None:
             self._discover()
+        replayed_activity = ()
         if self.provider == "gemini":
             self._read_gemini_snapshot()
         else:
+            if replay_end is not None:
+                self._read_new_records(replay_end)
+                replayed_activity = tuple(self._activity[-MAX_TICKS_PER_SESSION:])
+                self._activity.clear()
             self._read_new_records()
         return TranscriptPollResult(
             assistant_text=self.latest_assistant_text,
@@ -1102,6 +1109,7 @@ class CliTranscriptReader:
             background_pending=self.background_pending,
             background_agents_settled=self.background_agents_settled,
             activity=tuple(self._activity),
+            replayed_activity=replayed_activity,
             subagent_labels=(
                 tuple(label for _, label in self._claude_running_agents.values()) if self.provider == "claude"
                 else tuple(self._subagents.values())
